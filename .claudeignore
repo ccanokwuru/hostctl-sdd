@@ -1,0 +1,37 @@
+# Build artifacts
+/target/
+**/*.rs.bk
+Cargo.lock
+
+# IDE/Editor
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Test output
+test-results/
+coverage/
+
+# Logs
+*.log
+
+# Temporary files
+*.tmp
+*.temp
+.tmp/
+
+# hostctl runtime (generated in production)
+@runtime/
+@data/
+@quadlet/
+bin/hostctl
+
+# Local config overrides
+local.env
+.env.local
