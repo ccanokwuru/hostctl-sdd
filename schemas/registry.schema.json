@@ -1,0 +1,69 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hostctl.local/schemas/registry.schema.json",
+  "title": "DerivedRegistry",
+  "description": "Derived reconciled index generated at @runtime/registry.json",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "generatedAt", "networks", "statics", "services", "databases"],
+  "properties": {
+    "schemaVersion": { "type": "integer", "const": 1 },
+    "generatedAt": { "type": "string", "format": "date-time" },
+    "networks": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["internal", "members"],
+        "properties": {
+          "internal": { "type": "boolean" },
+          "members": { "type": "array", "items": { "type": "string" } }
+        }
+      }
+    },
+    "statics": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "domains", "currentRelease", "enabled"],
+        "properties": {
+          "name": { "type": "string" },
+          "domains": { "type": "array", "items": { "type": "string" } },
+          "currentRelease": { "type": ["string", "null"] },
+          "enabled": { "type": "boolean" }
+        }
+      }
+    },
+    "services": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "domains", "image", "networks", "hostPort", "enabled"],
+        "properties": {
+          "name": { "type": "string" },
+          "domains": { "type": "array", "items": { "type": "string" } },
+          "image": { "type": "string" },
+          "networks": { "type": "array", "items": { "type": "string" } },
+          "hostPort": { "type": ["integer", "null"] },
+          "enabled": { "type": "boolean" }
+        }
+      }
+    },
+    "databases": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["engine", "enabled", "network", "provisionedDbs"],
+        "properties": {
+          "engine": { "type": "string", "enum": ["postgres", "mariadb"] },
+          "enabled": { "type": "boolean" },
+          "network": { "type": "string" },
+          "provisionedDbs": { "type": "array", "items": { "type": "string" } }
+        }
+      }
+    }
+  }
+}

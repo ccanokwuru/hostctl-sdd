@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hostctl.local/schemas/ports.schema.json",
+  "title": "PortAllocations",
+  "description": "Optional host-port allocator state at @runtime/ports.json",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "rangeStart", "rangeEnd", "reserved", "allocations"],
+  "properties": {
+    "schemaVersion": { "type": "integer", "const": 1 },
+    "rangeStart": { "type": "integer", "minimum": 1024, "maximum": 65535 },
+    "rangeEnd": { "type": "integer", "minimum": 1024, "maximum": 65535 },
+    "reserved": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "type": "integer", "minimum": 1, "maximum": 65535 }
+    },
+    "allocations": {
+      "type": "object",
+      "additionalProperties": { "type": "integer", "minimum": 1024, "maximum": 65535 },
+      "propertyNames": { "pattern": "^[a-z][a-z0-9-]{0,39}$" }
+    }
+  }
+}

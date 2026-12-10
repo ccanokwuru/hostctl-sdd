@@ -1,0 +1,730 @@
+//! System management commands: init, doctor, sync
+
+use clap::{Args, Parser, Subcommand};
+use std::path::{Path, PathBuf};
+
+use crate::core::config::{
+    ensure_host_config, validate_name, DatabaseEngineManifest, HostConfig, NetworkManifest,
+    StaticAppManifest, WebServiceManifest,
+};
+use crate::core::context::HostContext;
+use crate::core::errors::{HostctlError, Result};
+use crate::core::fs::{
+    atomic_symlink, ensure_dir, ensure_secret_dir, write_atomic, write_secret, DEFAULT_DIR_MODE,
+    SECRET_DIR_MODE,
+};
+
+/// System management commands
+#[derive(Debug, Subcommand)]
+pub enum SystemCmd {
+    /// Initialize hostctl directory structure and default configuration
+    Init(InitArgs),
+
+    /// Check VPS prerequisites
+    Doctor(DoctorArgs),
+
+    /// Reconcile desired state with actual state
+    Sync(SyncArgs),
+}
+
+/// Arguments for `hostctl init`
+#[derive(Debug, Args)]
+pub struct InitArgs {
+    /// ACME email for Let's Encrypt certificates
+    #[arg(long, value_name = "EMAIL")]
+    pub email: Option<String>,
+
+    /// Force re-initialization (overwrite existing config)
+    #[arg(long)]
+    pub force: bool,
+}
+
+/// Arguments for `hostctl doctor`
+#[derive(Debug, Args)]
+pub struct DoctorArgs {
+    /// Show detailed output for each check
+    #[arg(long)]
+    pub verbose: bool,
+}
+
+/// Arguments for `hostctl sync`
+#[derive(Debug, Args)]
+pub struct SyncArgs {
+    /// Only show what would be done
+    #[arg(long)]
+    pub dry_run: bool,
+}
+
+impl SystemCmd {
+    pub fn run(self, global: crate::cli::GlobalFlags) -> Result<()> {
+        match self {
+            SystemCmd::Init(args) => init_cmd(args, global),
+            SystemCmd::Doctor(args) => doctor_cmd(args, global),
+            SystemCmd::Sync(args) => sync_cmd(args, global),
+        }
+    }
+}
+
+/// Default networks to create
+fn default_networks() -> Vec<NetworkManifest> {
+    vec![
+        NetworkManifest {
+            schema_version: 1,
+            name: "public-web".to_string(),
+            driver: "bridge".to_string(),
+            internal: false,
+            enabled: true,
+        },
+        NetworkManifest {
+            schema_version: 1,
+            name: "database".to_string(),
+            driver: "bridge".to_string(),
+            internal: true,
+            enabled: true,
+        },
+        NetworkManifest {
+            schema_version: 1,
+            name: "internal".to_string(),
+            driver: "bridge".to_string(),
+            internal: true,
+            enabled: true,
+        },
+    ]
+}
+
+/// Default Caddyfile content
+const DEFAULT_CADDYFILE: &str = r#"# hostctl managed Caddyfile
+# DO NOT EDIT DIRECTLY - changes will be overwritten
+# Edit manifests in @statics/, @web-services/ and run 'hostctl sync'
+
+{
+    admin 127.0.0.1:2019
+    acme_email {{ACME_EMAIL}}
+    {{#if ACME_STAGING}}
+    acme_ca https://acme-staging-v02.api.letsencrypt.org/directory
+    {{/if}}
+}
+
+import @config/generated/*.caddy
+"#;
+
+/// Base Caddyfile template with placeholders
+const BASE_CADDYFILE_TEMPLATE: &str = r#"# hostctl base Caddyfile
+# This file is managed by hostctl - do not edit directly
+
+{
+    admin 127.0.0.1:2019
+    acme_email {{ACME_EMAIL}}
+    {{#if ACME_STAGING}}
+    acme_ca https://acme-staging-v02.api.letsencrypt.org/directory
+    {{/if}}
+}
+
+# Import generated routes
+import @config/generated/routes.caddy
+"#;
+
+/// Initialize hostctl directory structure
+fn init_cmd(args: InitArgs, global: crate::cli::GlobalFlags) -> Result<()> {
+    let root = crate::core::config::resolve_hostctl_root(global.root.as_deref())?;
+
+    if !global.json {
+        println!("Initializing hostctl at {}", root.display());
+    }
+
+    // Check if already initialized
+    let config_path = root.join("@config/host.json");
+    if config_path.exists() && !args.force {
+        return Err(HostctlError::already_exists(format!(
+            "Already initialized at {} (use --force to reinitialize)",
+            root.display()
+        )));
+    }
+
+    // Create directory structure
+    create_directory_structure(&root)?;
+
+    // Create default networks
+    create_default_networks(&root)?;
+
+    // Create base Caddyfile
+    create_base_caddyfile(&root)?;
+
+    // Create default host.json
+    let config = ensure_host_config(&root, args.email)?;
+
+    if !global.json {
+        println!("✓ Created directory structure");
+        println!("✓ Created default networks (public-web, database, internal)");
+        println!("✓ Created base Caddyfile");
+        println!("✓ Created host.json (ACME email: {})", config.acme_email);
+        println!();
+        println!("Next steps:");
+        println!("  1. Review and edit {}", root.join("@config/host.json").display());
+        println!("  2. Run 'hostctl doctor' to verify VPS prerequisites");
+        println!("  3. Add apps with 'hostctl apps scan' or create manifests manually");
+    }
+
+    Ok(())
+}
+
+/// Create the full directory tree per 01-ARCHITECTURE.md
+fn create_directory_structure(root: &Path) -> Result<()> {
+    let dirs = vec![
+        // Top-level resource directories
+        ("@statics", DEFAULT_DIR_MODE),
+        ("@web-services", DEFAULT_DIR_MODE),
+        ("@infrastructure/databases", DEFAULT_DIR_MODE),
+        ("@networks", DEFAULT_DIR_MODE),
+        // Config directories
+        ("@config", DEFAULT_DIR_MODE),
+        ("@config/generated", DEFAULT_DIR_MODE),
+        ("@config/auth", SECRET_DIR_MODE),
+        // Data directories
+        ("@data/caddy", DEFAULT_DIR_MODE),
+        ("@data/caddy-config", DEFAULT_DIR_MODE),
+        ("@data/postgres", DEFAULT_DIR_MODE),
+        ("@data/mariadb", DEFAULT_DIR_MODE),
+        ("@data/backups/postgres", DEFAULT_DIR_MODE),
+        ("@data/backups/mariadb", DEFAULT_DIR_MODE),
+        // Runtime directories
+        ("@runtime/locks", SECRET_DIR_MODE),
+        // Quadlet staging directories
+        ("@quadlet/networks", DEFAULT_DIR_MODE),
+        ("@quadlet/volumes", DEFAULT_DIR_MODE),
+        ("@quadlet/services", DEFAULT_DIR_MODE),
+        // Bin directory
+        ("bin", DEFAULT_DIR_MODE),
+    ];
+
+    for (path, mode) in dirs {
+        let full_path = root.join(path);
+        ensure_dir(&full_path, mode)?;
+    }
+
+    Ok(())
+}
+
+/// Create default network manifests
+fn create_default_networks(root: &Path) -> Result<()> {
+    let networks_dir = root.join("@networks");
+
+    for network in default_networks() {
+        let path = networks_dir.join(format!("{}.json", network.name));
+        if !path.exists() || global::should_force() {
+            let content = serde_json::to_vec_pretty(&network)?;
+            write_atomic(&path, &content)?;
+        }
+    }
+
+    Ok(())
+}
+
+/// Create base Caddyfile
+fn create_base_caddyfile(root: &Path) -> Result<()> {
+    let caddyfile_path = root.join("@config/Caddyfile");
+
+    if !caddyfile_path.exists() || global::should_force() {
+        // Use template with actual values from default config
+        let config = HostConfig::default();
+        let content = BASE_CADDYFILE_TEMPLATE
+            .replace("{{ACME_EMAIL}}", &config.acme_email)
+            .replace(
+                "{{#if ACME_STAGING}}",
+                if config.acme_staging { "" } else { "# " },
+            )
+            .replace(
+                "{{/if}}",
+                if config.acme_staging { "" } else { "# " },
+            );
+
+        write_atomic(&caddyfile_path, content.as_bytes())?;
+    }
+
+    Ok(())
+}
+
+/// Module-level flag for force (used in init)
+mod global {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static FORCE: AtomicBool = AtomicBool::new(false);
+
+    pub fn set_force(force: bool) {
+        FORCE.store(force, Ordering::Relaxed);
+    }
+
+    pub fn should_force() -> bool {
+        FORCE.load(Ordering::Relaxed)
+    }
+}
+
+/// Run VPS prerequisite checks
+fn doctor_cmd(args: DoctorArgs, global: crate::cli::GlobalFlags) -> Result<()> {
+    let mut checks = Vec::new();
+
+    // 1. Podman version >= 4.9
+    checks.push(CheckResult::new(
+        "Podman version >= 4.9",
+        check_podman_version(),
+    ));
+
+    // 2. Quadlet support
+    checks.push(CheckResult::new(
+        "Quadlet support",
+        check_quadlet_support(),
+    ));
+
+    // 3. Systemd linger for deploy user
+    checks.push(CheckResult::new(
+        "Systemd linger enabled",
+        check_systemd_linger(),
+    ));
+
+    // 4. Unprivileged port 80
+    checks.push(CheckResult::new(
+        "Unprivileged port 80 (net.ipv4.ip_unprivileged_port_start=80)",
+        check_unprivileged_port(),
+    ));
+
+    // 5. Swap >= 1GB
+    checks.push(CheckResult::new(
+        "Swap >= 1GB",
+        check_swap(),
+    ));
+
+    // 6. Disk space > 20% free or > 5GB
+    checks.push(CheckResult::new(
+        "Disk space (> 20% free or > 5GB)",
+        check_disk_space(),
+    ));
+
+    // 7. Journald cap
+    checks.push(CheckResult::new(
+        "Journald SystemMaxUse=100M",
+        check_journald_cap(),
+    ));
+
+    // 8. UFW firewall rules
+    checks.push(CheckResult::new(
+        "UFW firewall (80,443,22 allow; 5432,3306,9090 deny)",
+        check_ufw_rules(),
+    ));
+
+    // Output results
+    let all_passed = checks.iter().all(|c| c.passed);
+
+    if global.json {
+        let output = serde_json::json!({
+            "checks": checks,
+            "all_passed": all_passed
+        });
+        println!("{}", serde_json::to_string_pretty(&output)?);
+    } else {
+        println!("hostctl doctor - VPS Prerequisite Checks");
+        println!("========================================");
+        println!();
+
+        for check in &checks {
+            let status = if check.passed { "✓ PASS" } else { "✗ FAIL" };
+            println!("{}  {}", status, check.name);
+            if args.verbose || !check.passed {
+                if let Some(details) = &check.details {
+                    println!("    {}", details);
+                }
+            }
+        }
+        println!();
+
+        if all_passed {
+            println!("All checks passed! ✓");
+        } else {
+            println!("Some checks failed. Please address the issues above. ✗");
+        }
+    }
+
+    if !all_passed {
+        return Err(HostctlError::GeneralError(anyhow::anyhow!(
+            "One or more prerequisite checks failed"
+        )));
+    }
+
+    Ok(())
+}
+
+/// Check result structure
+#[derive(Debug, serde::Serialize)]
+struct CheckResult {
+    name: String,
+    passed: bool,
+    details: Option<String>,
+}
+
+impl CheckResult {
+    fn new(name: &str, result: Result<(bool, Option<String>)>) -> Self {
+        match result {
+            Ok((passed, details)) => Self {
+                name: name.to_string(),
+                passed,
+                details,
+            },
+            Err(e) => Self {
+                name: name.to_string(),
+                passed: false,
+                details: Some(format!("Check error: {}", e)),
+            },
+        }
+    }
+}
+
+/// Check Podman version
+fn check_podman_version() -> Result<(bool, Option<String>)> {
+    let output = std::process::Command::new("podman")
+        .args(["version", "--format", "json"])
+        .output();
+
+    match output {
+        Ok(out) if out.status.success() => {
+            let version_info: serde_json::Value = serde_json::from_slice(&out.stdout)?;
+            // Extract version from JSON
+            if let Some(client) = version_info.get("Client") {
+                if let Some(version) = client.get("Version").and_then(|v| v.as_str()) {
+                    // Parse version (e.g., "4.9.0")
+                    let parts: Vec<u32> = version
+                        .split('.')
+                        .filter_map(|s| s.parse().ok())
+                        .collect();
+                    if parts.len() >= 2 {
+                        let major = parts[0];
+                        let minor = parts[1];
+                        let passed = major > 4 || (major == 4 && minor >= 9);
+                        return Ok((
+                            passed,
+                            Some(format!("Found Podman {}.{}", major, minor)),
+                        ));
+                    }
+                }
+            }
+            Ok((false, Some("Could not parse Podman version".to_string())))
+        }
+        Ok(out) => Ok((
+            false,
+            Some(format!(
+                "Podman command failed: {}",
+                String::from_utf8_lossy(&out.stderr)
+            )),
+        )),
+        Err(_) => Ok((false, Some("Podman not found in PATH".to_string()))),
+    }
+}
+
+/// Check Quadlet support
+fn check_quadlet_support() -> Result<(bool, Option<String>)> {
+    // Check if systemd --user works and quadlet generator exists
+    let output = std::process::Command::new("systemctl")
+        .args(["--user", "list-unit-files", "--no-pager"])
+        .output();
+
+    match output {
+        Ok(out) if out.status.success() => {
+            // Check if podman quadlet generator exists
+            let gen_output = std::process::Command::new("systemd-analyze")
+                .args(["unit-file", "podman"])
+                .output();
+
+            let has_generator = gen_output.map(|o| o.status.success()).unwrap_or(false);
+
+            Ok((
+                has_generator,
+                Some(if has_generator {
+                    "systemd --user works, quadlet generator found".to_string()
+                } else {
+                    "systemd --user works, but quadlet generator not found".to_string()
+                }),
+            ))
+        }
+        Ok(out) => Ok((
+            false,
+            Some(format!(
+                "systemd --user not available: {}",
+                String::from_utf8_lossy(&out.stderr)
+            )),
+        )),
+        Err(_) => Ok((false, Some("systemctl not found".to_string()))),
+    }
+}
+
+/// Check systemd linger
+fn check_systemd_linger() -> Result<(bool, Option<String>)> {
+    // Get current user
+    let user = std::env::var("USER").unwrap_or_else(|_| "deploy".to_string());
+
+    let output = std::process::Command::new("loginctl")
+        .args(["show-user", &user, "--property=Linger", "--value"])
+        .output();
+
+    match output {
+        Ok(out) if out.status.success() => {
+            let linger = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            let enabled = linger == "yes";
+            Ok((
+                enabled,
+                Some(format!("User '{}' linger: {}", user, linger)),
+            ))
+        }
+        Ok(out) => Ok((
+            false,
+            Some(format!(
+                "loginctl failed: {}",
+                String::from_utf8_lossy(&out.stderr)
+            )),
+        )),
+        Err(_) => Ok((false, Some("loginctl not found".to_string()))),
+    }
+}
+
+/// Check unprivileged port 80
+fn check_unprivileged_port() -> Result<(bool, Option<String>)> {
+    let output = std::process::Command::new("sysctl")
+        .args(["net.ipv4.ip_unprivileged_port_start"])
+        .output();
+
+    match output {
+        Ok(out) if out.status.success() => {
+            let output_str = String::from_utf8_lossy(&out.stdout);
+            if let Some(value_str) = output_str.split('=').nth(1) {
+                let value = value_str.trim().parse::<u32>().unwrap_or(1024);
+                let passed = value <= 80;
+                return Ok((
+                    passed,
+                    Some(format!("net.ipv4.ip_unprivileged_port_start = {}", value)),
+                ));
+            }
+            Ok((false, Some("Could not parse sysctl output".to_string())))
+        }
+        Ok(out) => Ok((
+            false,
+            Some(format!(
+                "sysctl failed: {}",
+                String::from_utf8_lossy(&out.stderr)
+            )),
+        )),
+        Err(_) => Ok((false, Some("sysctl not found".to_string()))),
+    }
+}
+
+/// Check swap
+fn check_swap() -> Result<(bool, Option<String>)> {
+    let output = std::process::Command::new("swapon")
+        .args(["--show=SIZE", "--bytes", "--noheadings"])
+        .output();
+
+    match output {
+        Ok(out) if out.status.success() => {
+            let output_str = String::from_utf8_lossy(&out.stdout);
+            let total_swap: u64 = output_str
+                .lines()
+                .filter_map(|l| l.trim().parse().ok())
+                .sum();
+
+            let swap_gb = total_swap as f64 / 1_073_741_824.0;
+            let passed = total_swap >= 1_073_741_824; // 1GB
+
+            Ok((
+                passed,
+                Some(format!("Total swap: {:.1} GB", swap_gb)),
+            ))
+        }
+        Ok(out) => Ok((
+            false,
+            Some(format!(
+                "swapon failed: {}",
+                String::from_utf8_lossy(&out.stderr)
+            )),
+        )),
+        Err(_) => Ok((false, Some("swapon not found".to_string()))),
+    }
+}
+
+/// Check disk space
+fn check_disk_space() -> Result<(bool, Option<String>)> {
+    // Check root filesystem
+    let output = std::process::Command::new("df")
+        .args(["/", "--output=pcent,avail", "-B1"])
+        .output();
+
+    match output {
+        Ok(out) if out.status.success() => {
+            let output_str = String::from_utf8_lossy(&out.stdout);
+            let lines: Vec<&str> = output_str.lines().collect();
+            if lines.len() >= 2 {
+                let parts: Vec<&str> = lines[1].split_whitespace().collect();
+                if parts.len() >= 2 {
+                    let pcent_str = parts[0].trim_end_matches('%');
+                    let avail_bytes = parts[1].parse::<u64>().unwrap_or(0);
+
+                    let used_pcent = pcent_str.parse::<u32>().unwrap_or(100);
+                    let free_pcent = 100 - used_pcent;
+                    let avail_gb = avail_bytes as f64 / 1_073_741_824.0;
+
+                    let passed = free_pcent > 20 || avail_bytes > 5_368_709_120; // >5GB
+
+                    return Ok((
+                        passed,
+                        Some(format!(
+                            "Root FS: {}% free, {:.1} GB available",
+                            free_pcent, avail_gb
+                        )),
+                    ));
+                }
+            }
+            Ok((false, Some("Could not parse df output".to_string())))
+        }
+        Ok(out) => Ok((
+            false,
+            Some(format!(
+                "df failed: {}",
+                String::from_utf8_lossy(&out.stderr)
+            )),
+        )),
+        Err(_) => Ok((false, Some("df not found".to_string()))),
+    }
+}
+
+/// Check journald cap
+fn check_journald_cap() -> Result<(bool, Option<String>)> {
+    let conf_path = Path::new("/etc/systemd/journald.conf");
+    if !conf_path.exists() {
+        return Ok((false, Some("journald.conf not found".to_string())));
+    }
+
+    let content = std::fs::read_to_string(conf_path)?;
+    let has_cap = content.lines().any(|line| {
+        let line = line.trim();
+        line.starts_with("SystemMaxUse=") && line.contains("100M")
+    });
+
+    Ok((
+        has_cap,
+        Some(if has_cap {
+            "SystemMaxUse=100M configured".to_string()
+        } else {
+            "SystemMaxUse=100M not found in journald.conf".to_string()
+        }),
+    ))
+}
+
+/// Check UFW rules
+fn check_ufw_rules() -> Result<(bool, Option<String>)> {
+    let output = std::process::Command::new("ufw")
+        .args(["status", "numbered"])
+        .output();
+
+    match output {
+        Ok(out) if out.status.success() => {
+            let output_str = String::from_utf8_lossy(&out.stdout);
+
+            // Check required rules
+            let has_22 = output_str.contains("22") && output_str.contains("ALLOW");
+            let has_80 = output_str.contains("80") && output_str.contains("ALLOW");
+            let has_443 = output_str.contains("443") && output_str.contains("ALLOW");
+
+            // Check denied ports
+            let deny_5432 = output_str.contains("5432") && output_str.contains("DENY");
+            let deny_3306 = output_str.contains("3306") && output_str.contains("DENY");
+            let deny_9090 = output_str.contains("9090") && output_str.contains("DENY");
+
+            let passed = has_22 && has_80 && has_443 && deny_5432 && deny_3306 && deny_9090;
+
+            let mut details = Vec::new();
+            if has_22 {
+                details.push("22/tcp ALLOW");
+            }
+            if has_80 {
+                details.push("80/tcp ALLOW");
+            }
+            if has_443 {
+                details.push("443/tcp ALLOW");
+            }
+            if deny_5432 {
+                details.push("5432 DENY");
+            }
+            if deny_3306 {
+                details.push("3306 DENY");
+            }
+            if deny_9090 {
+                details.push("9090 DENY");
+            }
+
+            Ok((passed, Some(details.join(", "))))
+        }
+        Ok(out) => Ok((
+            false,
+            Some(format!(
+                "ufw status failed: {}",
+                String::from_utf8_lossy(&out.stderr)
+            )),
+        )),
+        Err(_) => Ok((false, Some("ufw not found or not active".to_string()))),
+    }
+}
+
+/// Sync command (placeholder for Phase 2+)
+fn sync_cmd(_args: SyncArgs, global: crate::cli::GlobalFlags) -> Result<()> {
+    if global.dry_run {
+        if !global.json {
+            println!("DRY RUN: Would reconcile desired state with actual state");
+        }
+    } else {
+        if !global.json {
+            println!("Reconciling state... (not yet implemented)");
+        }
+    }
+
+    Err(HostctlError::Unsupported(
+        "Sync not yet implemented (Phase 2+)".to_string(),
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    #[test]
+    fn test_create_directory_structure() {
+        let temp = TempDir::new().unwrap();
+        let root = temp.path();
+
+        create_directory_structure(root).unwrap();
+
+        // Verify key directories exist
+        assert!(root.join("@statics").is_dir());
+        assert!(root.join("@web-services").is_dir());
+        assert!(root.join("@networks").is_dir());
+        assert!(root.join("@config").is_dir());
+        assert!(root.join("@config/generated").is_dir());
+        assert!(root.join("@config/auth").is_dir());
+        assert!(root.join("@data/caddy").is_dir());
+        assert!(root.join("@runtime/locks").is_dir());
+        assert!(root.join("@quadlet/networks").is_dir());
+        assert!(root.join("bin").is_dir());
+    }
+
+    #[test]
+    fn test_default_networks() {
+        let networks = default_networks();
+        assert_eq!(networks.len(), 3);
+
+        let names: Vec<&str> = networks.iter().map(|n| n.name.as_str()).collect();
+        assert!(names.contains(&"public-web"));
+        assert!(names.contains(&"database"));
+        assert!(names.contains(&"internal"));
+
+        // Check internal flag
+        let public_web = networks.iter().find(|n| n.name == "public-web").unwrap();
+        assert!(!public_web.internal);
+
+        let database = networks.iter().find(|n| n.name == "database").unwrap();
+        assert!(database.internal);
+    }
+}

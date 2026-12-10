@@ -1,0 +1,73 @@
+[package]
+name = "hostctl"
+version = "0.1.0"
+edition = "2021"
+authors = ["hostctl contributors"]
+description = "Lightweight VPS management tool (CLI + socket-activated Web UI)"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/hostctl/hostctl"
+
+[profile.release]
+opt-level = "z"
+lto = true
+strip = true
+codegen-units = 1
+panic = "abort"
+
+[dependencies]
+# CLI
+clap = { version = "4.5", features = ["derive", "env", "help", "usage", "string"] }
+# Async runtime
+tokio = { version = "1.39", features = ["full", "rt-multi-thread", "macros", "fs", "process", "signal", "time"] }
+# Serialization
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+# Error handling
+thiserror = "2.0"
+anyhow = "1.0"
+# Logging
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "json"] }
+# File locking (Linux only)
+nix = { version = "0.28", features = ["fs"] }
+# Temp files
+tempfile = "3.9"
+# Directory paths
+directories = "5.0"
+# Globbing
+glob = "0.3"
+walkdir = "2.5"
+# Regex validation
+regex = "1.10"
+# URL validation
+url = "2.5"
+# UUIDs for temp files
+uuid = { version = "1.7", features = ["v4", "serde"] }
+# Lazy static for regex
+lazy_static = "1.4"
+# IP network parsing
+ipnet = "2.9"
+# Schemas
+jsonschema = "0.20"
+# Base64
+base64 = { version = "0.22", features = ["serde"] }
+# Time
+chrono = { version = "0.4", features = ["serde"] }
+# Hex
+hex = "0.4"
+
+# Phase 5+ (commented for Phase 0)
+# axum = { version = "0.7", features = ["ws", "json", "form", "multipart"] }
+# askama = "0.12"
+# argon2 = "0.5"
+# hmac = "0.12"
+# sha2 = "0.10"
+# jsonwebtoken = "9"
+# tower = "0.4"
+# tower-http = { version = "0.5", features = ["cors", "trace", "fs", "compression"] }
+# htmx = "0.1"  # embedded
+# alpinejs = "0.1"  # embedded
+
+[dev-dependencies]
+tempfile = "3.9"
+serial_test = "3.1"

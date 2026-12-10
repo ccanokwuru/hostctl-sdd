@@ -1,0 +1,63 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hostctl.local/schemas/database.schema.json",
+  "title": "DatabaseEngineManifest",
+  "description": "Manifest for optional shared database engines under @infrastructure/databases/<engine>/app.json",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "name", "type", "engine", "version", "image", "port", "network", "storage", "enabled"],
+  "properties": {
+    "schemaVersion": { "type": "integer", "const": 1 },
+    "name": { "type": "string", "enum": ["postgres", "mariadb"] },
+    "type": { "type": "string", "const": "database" },
+    "engine": { "type": "string", "enum": ["postgres", "mariadb"] },
+    "version": { "type": "string", "minLength": 1, "maxLength": 32 },
+    "image": { "type": "string", "minLength": 3, "maxLength": 512 },
+    "enabled": { "type": "boolean" },
+    "port": { "type": "integer", "enum": [5432, 3306] },
+    "network": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]{0,31}$",
+      "not": { "const": "public-web" }
+    },
+    "storage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["driver", "hostPath", "mount"],
+      "properties": {
+        "driver": { "type": "string", "enum": ["bind", "volume"] },
+        "hostPath": { "type": "string", "minLength": 1 },
+        "mount": { "type": "string", "pattern": "^/.*" }
+      }
+    },
+    "resources": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "memory": { "type": "string", "pattern": "^[1-9][0-9]*[mg]$", "default": "256m" },
+        "cpus": { "type": "number", "minimum": 0.1, "maximum": 4.0, "default": 0.4 }
+      }
+    },
+    "settings": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "sharedBuffers": { "type": "string", "pattern": "^[1-9][0-9]*(MB|GB)$", "default": "96MB" },
+        "maxConnections": { "type": "integer", "minimum": 5, "maximum": 500, "default": 20 },
+        "workMem": { "type": "string", "pattern": "^[1-9][0-9]*(KB|MB)$", "default": "2MB" },
+        "maintenanceWorkMem": { "type": "string", "pattern": "^[1-9][0-9]*(MB|GB)$", "default": "32MB" }
+      }
+    },
+    "backup": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["enabled", "retentionDays"],
+      "properties": {
+        "enabled": { "type": "boolean", "default": true },
+        "scheduleCron": { "type": "string", "default": "0 2 * * *" },
+        "retentionDays": { "type": "integer", "minimum": 1, "maximum": 365, "default": 7 },
+        "externalHook": { "type": ["string", "null"], "default": null }
+      }
+    }
+  }
+}

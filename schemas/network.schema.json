@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hostctl.local/schemas/network.schema.json",
+  "title": "NamedNetworkManifest",
+  "description": "Manifest for named Podman networks under @networks/<name>.json",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "name", "driver", "internal", "enabled"],
+  "properties": {
+    "schemaVersion": { "type": "integer", "const": 1 },
+    "name": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,31}$" },
+    "driver": { "type": "string", "enum": ["bridge"], "default": "bridge" },
+    "internal": { "type": "boolean" },
+    "enabled": { "type": "boolean" }
+  }
+}

@@ -1,0 +1,55 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hostctl.local/schemas/host.schema.json",
+  "title": "HostConfig",
+  "description": "Global configuration for hostctl stored at @config/host.json",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "acmeEmail"],
+  "properties": {
+    "schemaVersion": { "type": "integer", "const": 1 },
+    "acmeEmail": { "type": "string", "format": "email", "minLength": 3, "maxLength": 254 },
+    "acmeStaging": { "type": "boolean", "default": false },
+    "caddyImage": { "type": "string", "minLength": 1, "default": "docker.io/library/caddy:2-alpine" },
+    "caddyMemoryLimit": {
+      "type": "string",
+      "pattern": "^[1-9][0-9]*[mg]$",
+      "default": "64m"
+    },
+    "releaseRetention": { "type": "integer", "minimum": 1, "maximum": 50, "default": 5 },
+    "staticRetention": { "type": "integer", "minimum": 1, "maximum": 50, "default": 5 },
+    "maxUploadMb": { "type": "integer", "minimum": 1, "maximum": 512, "default": 50 },
+    "ui": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["enabled", "listen"],
+      "properties": {
+        "enabled": { "type": "boolean", "default": true },
+        "listen": {
+          "type": "string",
+          "pattern": "^127\\.0\\.0\\.1:[1-9][0-9]{0,4}$",
+          "default": "127.0.0.1:9090"
+        },
+        "idleTimeoutSecs": { "type": "integer", "minimum": 0, "maximum": 86400, "default": 600 },
+        "sessionTtlSecs": { "type": "integer", "minimum": 300, "maximum": 604800, "default": 43200 },
+        "publicExposure": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["enabled"],
+          "properties": {
+            "enabled": { "type": "boolean", "default": false },
+            "domain": {
+              "type": ["string", "null"],
+              "pattern": "^[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$"
+            },
+            "allowedCidrs": {
+              "type": "array",
+              "items": { "type": "string", "minLength": 3, "maxLength": 64 },
+              "default": []
+            }
+          }
+        }
+      }
+    }
+  }
+}
