@@ -49,56 +49,34 @@ impl HostContext {
     /// Use with caution - only for truly read-only operations that don't
     /// require consistent state.
     pub fn new_unlocked(cli_root: Option<&Path>) -> Result<Self> {
+        use std::fs::OpenOptions;
+
         let root = resolve_hostctl_root(cli_root)?;
         let config = load_host_config(&root)?;
 
-        // Create a dummy lock guard that does nothing on drop
-        #[cfg(target_os = "linux")]
-        {
-            use std::fs::OpenOptions;
-            let lock_path = root.join("@runtime/locks/hostctl.lock");
-            let file = OpenOptions::new()
-                .create(true)
-                .read(true)
-                .write(true)
-                .open(&lock_path)
-                .map_err(|e| HostctlError::io_error(format!("Failed to open lock file: {}", e)))?;
-
-            let lock = crate::core::lock::LockGuard {
-                file,
-                path: lock_path,
-                lock_type: crate::core::lock::LockType::Shared,
-            };
-
-            Ok(Self {
-                root,
-                config,
-                _lock: lock,
-            })
+        // Create a guard that holds an unlocked handle (no OS lock acquired).
+        let lock_path = root.join("@runtime/locks/hostctl.lock");
+        if let Some(parent) = lock_path.parent() {
+            crate::core::fs::ensure_dir(parent, crate::core::fs::SECRET_DIR_MODE)?;
         }
-        #[cfg(not(target_os = "linux"))]
-        {
-            // On non-Linux, create a no-op lock
-            let lock_path = root.join("@runtime/locks/hostctl.lock");
-            let file = OpenOptions::new()
-                .create(true)
-                .read(true)
-                .write(true)
-                .open(&lock_path)
-                .map_err(|e| HostctlError::io_error(format!("Failed to open lock file: {}", e)))?;
+        let file = OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .open(&lock_path)
+            .map_err(|e| HostctlError::io_error(format!("Failed to open lock file: {}", e)))?;
 
-            let lock = crate::core::lock::LockGuard {
-                file,
-                path: lock_path,
-                lock_type: crate::core::lock::LockType::Shared,
-            };
+        let lock = crate::core::lock::LockGuard {
+            file,
+            path: lock_path,
+            lock_type: crate::core::lock::LockType::Shared,
+        };
 
-            Ok(Self {
-                root,
-                config,
-                _lock: lock,
-            })
-        }
+        Ok(Self {
+            root,
+            config,
+            _lock: lock,
+        })
     }
 
     /// Get the static apps directory

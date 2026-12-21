@@ -3,14 +3,13 @@
 //! Implements CONST-11 (Atomic Writes & Concurrency Locking) and SPEC-01.R2
 //! (path traversal guards).
 
-use std::fs::{self, File, OpenOptions};
-use std::io::{self, Write};
-use std::os::unix::fs::OpenOptionsExt;
+#[cfg(unix)]
+use std::fs::File;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use crate::core::errors::{HostctlError, Result};
-use tempfile::NamedTempFile;
 use uuid::Uuid;
 
 /// Default file permissions for regular files (0644)
@@ -30,9 +29,9 @@ pub fn validate_path_within_root(root: &Path, target: &Path) -> Result<PathBuf> 
         .canonicalize()
         .map_err(|e| HostctlError::io_error(format!("Failed to canonicalize root: {}", e)))?;
 
-    let target_canonical = target
-        .canonicalize()
-        .map_err(|e| HostctlError::io_error(format!("Failed to canonicalize target: {}", e)))?;
+    let target_canonical = canonicalize_lenient(target).map_err(|e| {
+        HostctlError::io_error(format!("Failed to canonicalize target: {}", e))
+    })?;
 
     // Check if target starts with root
     if !target_canonical.starts_with(&root_canonical) {
@@ -44,6 +43,34 @@ pub fn validate_path_within_root(root: &Path, target: &Path) -> Result<PathBuf> 
     }
 
     Ok(target_canonical)
+}
+
+/// Canonicalize a path that may not exist yet by canonicalizing the nearest
+/// existing ancestor and appending the remaining components lexically.
+fn canonicalize_lenient(path: &Path) -> std::io::Result<PathBuf> {
+    if let Ok(canonical) = path.canonicalize() {
+        return Ok(canonical);
+    }
+
+    let mut ancestor = path;
+    let mut remaining: Vec<std::ffi::OsString> = Vec::new();
+
+    while !ancestor.exists() {
+        match ancestor.file_name() {
+            Some(name) => remaining.push(name.to_os_string()),
+            None => break,
+        }
+        match ancestor.parent() {
+            Some(parent) => ancestor = parent,
+            None => break,
+        }
+    }
+
+    let mut canonical = ancestor.canonicalize()?;
+    for component in remaining.iter().rev() {
+        canonical.push(component);
+    }
+    Ok(canonical)
 }
 
 /// Validate a relative path doesn't contain traversal components.
@@ -145,18 +172,24 @@ fn write_atomic_with_mode(path: &Path, content: &[u8], mode: u32) -> Result<()> 
     let temp_path = path.parent().unwrap_or(Path::new(".")).join(temp_name);
 
     // Write to temp file
-    let mut temp_file = OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .mode(mode)
-        .open(&temp_path)
-        .map_err(|e| {
-            HostctlError::io_error(format!(
-                "Failed to create temp file {}: {}",
-                temp_path.display(),
-                e
-            ))
-        })?;
+    let mut opts = OpenOptions::new();
+    opts.create_new(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(mode);
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = mode; // Permissions are only applied on Unix.
+    }
+    let mut temp_file = opts.open(&temp_path).map_err(|e| {
+        HostctlError::io_error(format!(
+            "Failed to create temp file {}: {}",
+            temp_path.display(),
+            e
+        ))
+    })?;
 
     temp_file
         .write_all(content)
@@ -167,7 +200,9 @@ fn write_atomic_with_mode(path: &Path, content: &[u8], mode: u32) -> Result<()> 
         .sync_all()
         .map_err(|e| HostctlError::io_error(format!("Failed to fsync temp file: {}", e)))?;
 
-    // fsync the parent directory to ensure directory entry is durable
+    // fsync the parent directory to ensure directory entry is durable.
+    // Opening a directory as a File is only supported on Unix.
+    #[cfg(unix)]
     if let Some(parent) = path.parent() {
         let dir_file = File::open(parent).map_err(|e| {
             HostctlError::io_error(format!("Failed to open parent directory: {}", e))
@@ -178,13 +213,25 @@ fn write_atomic_with_mode(path: &Path, content: &[u8], mode: u32) -> Result<()> 
     }
 
     // Atomic rename
-    fs::rename(&temp_path, path).map_err(|e| {
+    replace_file(&temp_path, path).map_err(|e| {
         // Try to clean up temp file on failure
         let _ = fs::remove_file(&temp_path);
         HostctlError::io_error(format!("Failed to rename temp file to target: {}", e))
     })?;
 
     Ok(())
+}
+
+/// Rename `src` over `dst`, replacing it atomically where the platform allows.
+fn replace_file(src: &Path, dst: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        // std::fs::rename does not replace an existing destination on Windows.
+        if dst.exists() {
+            let _ = fs::remove_file(dst);
+        }
+    }
+    fs::rename(src, dst)
 }
 
 /// Read a file with path traversal validation.
@@ -220,13 +267,23 @@ pub fn atomic_symlink(target: &Path, link: &Path) -> Result<()> {
     }
     #[cfg(windows)]
     {
-        std::os::windows::fs::symlink_file(target, &temp_path).map_err(|e| {
-            HostctlError::io_error(format!("Failed to create temp symlink: {}", e))
-        })?;
+        if let Err(_) = std::os::windows::fs::symlink_file(target, &temp_path) {
+            // Symlink creation requires privileges on Windows. Fall back to a
+            // copy so development/tests still work on unprivileged accounts.
+            if target.is_file() {
+                std::fs::copy(target, &temp_path).map_err(|e| {
+                    HostctlError::io_error(format!("Failed to copy link target: {}", e))
+                })?;
+            } else {
+                return Err(HostctlError::io_error(
+                    "Failed to create temp symlink: privilege not held",
+                ));
+            }
+        }
     }
 
     // Atomic rename
-    fs::rename(&temp_path, link).map_err(|e| {
+    replace_file(&temp_path, link).map_err(|e| {
         let _ = fs::remove_file(&temp_path);
         HostctlError::io_error(format!("Failed to rename temp symlink: {}", e))
     })?;
@@ -366,6 +423,7 @@ mod tests {
         atomic_symlink(&target, &link).unwrap();
 
         assert!(link.exists());
+        #[cfg(unix)]
         assert_eq!(fs::read_link(&link).unwrap(), target);
         assert_eq!(fs::read(&link).unwrap(), b"target content");
     }

@@ -28,8 +28,7 @@ anyhow = "1.0"
 # Logging
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "json"] }
-# File locking (Linux only)
-nix = { version = "0.28", features = ["fs"] }
+
 # Temp files
 tempfile = "3.9"
 # Directory paths
@@ -49,8 +48,6 @@ lazy_static = "1.4"
 ipnet = "2.9"
 # Schemas
 jsonschema = "0.20"
-# Base64
-base64 = { version = "0.22", features = ["serde"] }
 # Time
 chrono = { version = "0.4", features = ["serde"] }
 # Hex

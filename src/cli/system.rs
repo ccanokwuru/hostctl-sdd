@@ -141,6 +141,8 @@ fn init_cmd(args: InitArgs, global: crate::cli::GlobalFlags) -> Result<()> {
         )));
     }
 
+    global::set_force(args.force);
+
     // Create directory structure
     create_directory_structure(&root)?;
 
@@ -523,7 +525,7 @@ fn check_swap() -> Result<(bool, Option<String>)> {
             let output_str = String::from_utf8_lossy(&out.stdout);
             let total_swap: u64 = output_str
                 .lines()
-                .filter_map(|l| l.trim().parse().ok())
+                .filter_map(|l| l.trim().parse::<u64>().ok())
                 .sum();
 
             let swap_gb = total_swap as f64 / 1_073_741_824.0;

@@ -6,11 +6,7 @@
 use clap::Parser;
 use tracing_subscriber::{fmt, EnvFilter};
 
-mod cli;
-mod core;
-
-use cli::Cli;
-use core::errors::HostctlError;
+use hostctl::cli::Cli;
 
 fn main() {
     // Initialize tracing early
@@ -18,6 +14,7 @@ fn main() {
 
     // Parse CLI and execute
     let cli = Cli::parse();
+    let json = cli.global.json;
     let result = cli.run();
 
     // Handle result with proper exit codes
@@ -25,7 +22,7 @@ fn main() {
         Ok(()) => std::process::exit(0),
         Err(e) => {
             let exit_code = e.exit_code();
-            if cli.json {
+            if json {
                 let json = serde_json::json!({
                     "error": e.to_string(),
                     "exit_code": exit_code
