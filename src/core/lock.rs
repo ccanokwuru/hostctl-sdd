@@ -3,17 +3,15 @@
 //! Implements CONST-11 (Concurrency Locking) using advisory flock on
 //! `@runtime/locks/hostctl.lock` with configurable timeout.
 //!
-//! Uses nix crate for flock syscall on Linux.
+//! Uses the standard library's advisory OS file locking (`flock` on Unix,
+//! `LockFileEx` on Windows).
 
-use std::fs::{File, OpenOptions};
+use std::fs::{File, OpenOptions, TryLockError};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use crate::core::errors::{HostctlError, Result};
 use crate::core::fs::{ensure_dir, SECRET_DIR_MODE};
-
-#[cfg(target_os = "linux")]
-use nix::fcntl::{flock, FlockArg};
 
 /// Lock file path relative to HOSTCTL_ROOT
 const LOCK_FILE_REL: &str = "@runtime/locks/hostctl.lock";
@@ -34,10 +32,11 @@ pub enum LockType {
 }
 
 /// RAII guard for file lock - automatically releases on drop
+#[derive(Debug)]
 pub struct LockGuard {
-    file: File,
-    path: PathBuf,
-    lock_type: LockType,
+    pub(crate) file: File,
+    pub(crate) path: PathBuf,
+    pub(crate) lock_type: LockType,
 }
 
 impl LockGuard {
@@ -55,19 +54,16 @@ impl LockGuard {
 impl Drop for LockGuard {
     fn drop(&mut self) {
         // Release lock on drop (best effort)
-        let _ = self.release();
+        let _ = self.file.unlock();
     }
 }
 
 impl LockGuard {
     /// Explicitly release the lock
-    pub fn release(mut self) -> Result<()> {
-        #[cfg(target_os = "linux")]
-        {
-            flock(&self.file, FlockArg::Unlock).map_err(|e| {
-                HostctlError::io_error(format!("Failed to release flock: {}", e))
-            })?;
-        }
+    pub fn release(self) -> Result<()> {
+        self.file.unlock().map_err(|e| {
+            HostctlError::io_error(format!("Failed to release file lock: {}", e))
+        })?;
         // File is closed when dropped
         Ok(())
     }
@@ -98,70 +94,51 @@ pub fn acquire_lock(root: &Path, lock_type: LockType, timeout_secs: u64) -> Resu
         .open(&lock_path)
         .map_err(|e| HostctlError::io_error(format!("Failed to open lock file: {}", e)))?;
 
-    // Convert lock type to flock argument
-    let flock_arg = match lock_type {
-        LockType::Exclusive => FlockArg::LockExclusive,
-        LockType::Shared => FlockArg::LockShared,
-    };
-
     let start = Instant::now();
     let timeout = Duration::from_secs(timeout_secs);
     let poll_interval = Duration::from_millis(LOCK_POLL_INTERVAL_MS);
 
-    #[cfg(target_os = "linux")]
-    {
-        loop {
-            match flock(&file, flock_arg | FlockArg::LockNonblock) {
-                Ok(()) => {
-                    // Lock acquired successfully
-                    return Ok(LockGuard {
-                        file,
-                        path: lock_path,
-                        lock_type,
-                    });
-                }
-                Err(nix::errno::Errno::EWOULDBLOCK) => {
-                    // Lock not available, check timeout
-                    if timeout_secs == 0 {
-                        return Err(HostctlError::lock_contention(
-                            "Lock not available (non-blocking)",
-                        ));
-                    }
+    loop {
+        let result = match lock_type {
+            LockType::Exclusive => file.try_lock(),
+            LockType::Shared => file.try_lock_shared(),
+        };
 
-                    if start.elapsed() >= timeout {
-                        return Err(HostctlError::lock_contention(format!(
-                            "Failed to acquire {} lock within {}s",
-                            match lock_type {
-                                LockType::Exclusive => "exclusive",
-                                LockType::Shared => "shared",
-                            },
-                            timeout_secs
-                        )));
-                    }
+        match result {
+            Ok(()) => {
+                // Lock acquired successfully
+                return Ok(LockGuard {
+                    file,
+                    path: lock_path,
+                    lock_type,
+                });
+            }
+            Err(TryLockError::WouldBlock) => {
+                // Lock not available, check timeout
+                if timeout_secs == 0 {
+                    return Err(HostctlError::lock_contention(
+                        "Lock not available (non-blocking)",
+                    ));
+                }
 
-                    // Wait and retry
-                    std::thread::sleep(poll_interval);
+                if start.elapsed() >= timeout {
+                    return Err(HostctlError::lock_contention(format!(
+                        "Failed to acquire {} lock within {}s",
+                        match lock_type {
+                            LockType::Exclusive => "exclusive",
+                            LockType::Shared => "shared",
+                        },
+                        timeout_secs
+                    )));
                 }
-                Err(e) => {
-                    return Err(HostctlError::io_error(format!("flock error: {}", e)));
-                }
+
+                // Wait and retry
+                std::thread::sleep(poll_interval);
+            }
+            Err(TryLockError::Error(e)) => {
+                return Err(HostctlError::io_error(format!("file lock error: {}", e)));
             }
         }
-    }
-
-    #[cfg(not(target_os = "linux"))]
-    {
-        // On non-Linux, we simulate locking with a simple file-based approach
-        // This is a fallback for development/testing on macOS/Windows
-        // Note: This is NOT a real lock and should not be used in production
-        eprintln!(
-            "WARNING: File locking not fully supported on this platform. Using no-op lock."
-        );
-        Ok(LockGuard {
-            file,
-            path: lock_path,
-            lock_type,
-        })
     }
 }
 
@@ -326,7 +303,8 @@ mod tests {
 
         let manager = LockManager::new(root, DEFAULT_LOCK_TIMEOUT_SECS);
 
-        let _guard = manager.exclusive().unwrap();
+        let guard = manager.exclusive().unwrap();
+        drop(guard);
         let _guard = manager.shared().unwrap(); // After exclusive is dropped
     }
 }

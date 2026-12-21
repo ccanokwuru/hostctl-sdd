@@ -107,6 +107,14 @@ impl HostctlError {
         }
     }
 
+    /// Create an I/O error
+    pub fn io_error(msg: impl Into<String>) -> Self {
+        HostctlError::IoError(std::io::Error::new(
+            std::io::ErrorKind::Other,
+            msg.into(),
+        ))
+    }
+
     /// Create a validation error
     pub fn validation(msg: impl Into<String>) -> Self {
         HostctlError::ValidationError(msg.into())

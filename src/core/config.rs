@@ -33,14 +33,23 @@ const MEMORY_LIMIT_REGEX: &str = r"^[1-9][0-9]*[mg]$";
 /// Listen address regex (127.0.0.1:port)
 const LISTEN_REGEX: &str = r"^127\.0\.0\.1:[1-9][0-9]{0,4}$";
 
-/// FQDN regex for domain validation
-const FQDN_REGEX: &str = r"^(?=.{1,253}$)(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,}$";
+/// Domain regex for validation (matches web-service.schema.json)
+const FQDN_REGEX: &str = r"^(\*\.)?[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?)+$";
+
+/// Database name regex (matches web-service.schema.json)
+const DB_NAME_REGEX: &str = r"^[a-z][a-z0-9_]{0,62}$";
 
 lazy_static::lazy_static! {
     static ref EMAIL_RE: Regex = Regex::new(EMAIL_REGEX).unwrap();
     static ref MEMORY_LIMIT_RE: Regex = Regex::new(MEMORY_LIMIT_REGEX).unwrap();
     static ref LISTEN_RE: Regex = Regex::new(LISTEN_REGEX).unwrap();
     static ref FQDN_RE: Regex = Regex::new(FQDN_REGEX).unwrap();
+    static ref DB_NAME_RE: Regex = Regex::new(DB_NAME_REGEX).unwrap();
+}
+
+/// Validate a domain name, enforcing both the pattern and the 253-char limit.
+fn is_valid_domain(domain: &str) -> bool {
+    domain.len() <= 253 && FQDN_RE.is_match(domain)
 }
 
 /// Main host configuration (host.json)
@@ -259,7 +268,7 @@ impl HostConfig {
 }
 
 impl UiConfig {
-    fn validate(&self) -> Result<()> {
+    pub fn validate(&self) -> Result<()> {
         // Listen address must be 127.0.0.1:port
         if !LISTEN_RE.is_match(&self.listen) {
             return Err(HostctlError::config_error(format!(
@@ -285,7 +294,7 @@ impl UiConfig {
         // Public exposure
         if self.public_exposure.enabled {
             if let Some(domain) = &self.public_exposure.domain {
-                if !FQDN_RE.is_match(domain) {
+                if !is_valid_domain(domain) {
                     return Err(HostctlError::config_error(format!(
                         "Invalid domain for public exposure: {}",
                         domain
@@ -503,13 +512,13 @@ impl StaticAppManifest {
         }
 
         // Domains: at least 1, valid FQDN
-        if self.base.domains.is_empty() {
+        if self.domains.is_empty() {
             return Err(HostctlError::validation(
                 "Static app must have at least one domain".to_string(),
             ));
         }
-        for domain in &self.base.domains {
-            if !FQDN_RE.is_match(domain) && !domain.starts_with("*.") {
+        for domain in &self.domains {
+            if !is_valid_domain(domain) {
                 return Err(HostctlError::validation(format!(
                     "Invalid domain: {}",
                     domain
@@ -521,14 +530,14 @@ impl StaticAppManifest {
         // (handled by serde)
 
         // Root: relative, no leading / or ..
-        if self.base.root.starts_with('/') || self.base.root.contains("..") {
+        if self.root.starts_with('/') || self.root.contains("..") {
             return Err(HostctlError::validation(
                 "Root must be relative path without '..'".to_string(),
             ));
         }
 
         // Headers: no newlines, braces, semicolons
-        for (key, value) in &self.base.headers {
+        for (key, value) in &self.headers {
             if key.contains(['\n', '\r', '{', '}', ';'])
                 || value.contains(['\n', '\r', '{', '}', ';'])
             {
@@ -540,7 +549,7 @@ impl StaticAppManifest {
         }
 
         // Subpaths: service must exist
-        for subpath in &self.base.subpaths {
+        for subpath in &self.subpaths {
             if !existing_services.contains(&subpath.service) {
                 return Err(HostctlError::validation(format!(
                     "Subpath references unknown service: {}",
@@ -641,7 +650,7 @@ pub struct DatabaseConfig {
 }
 
 /// Database engine type
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum DatabaseEngine {
     Postgres,
@@ -709,10 +718,10 @@ impl WebServiceManifest {
             ));
         }
 
-        // Protocol
-        if !matches!(self.protocol.as_str(), "http" | "h2c") {
+        // Protocol (web-service.schema.json restricts this to "http")
+        if self.protocol != "http" {
             return Err(HostctlError::validation(
-                "Protocol must be 'http' or 'h2c'".to_string(),
+                "Protocol must be 'http'".to_string(),
             ));
         }
 
@@ -734,7 +743,12 @@ impl WebServiceManifest {
                     db.engine
                 )));
             }
-            validate_name(&db.name)?;
+            if !DB_NAME_RE.is_match(&db.name) {
+                return Err(HostctlError::validation(format!(
+                    "Invalid database name: {}",
+                    db.name
+                )));
+            }
         }
 
         // Resources
@@ -767,7 +781,7 @@ impl WebServiceManifest {
         // Domains validation for public services
         if !self.domains.is_empty() {
             for domain in &self.domains {
-                if !FQDN_RE.is_match(domain) {
+                if !is_valid_domain(domain) {
                     return Err(HostctlError::validation(format!(
                         "Invalid domain: {}",
                         domain
