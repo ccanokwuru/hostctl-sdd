@@ -1,8 +1,6 @@
-//! Networking module - Phase 2 placeholder
+//! Networking module: named networks and optional host-port allocation.
 //!
-//! Named network manager & optional port allocator (ports.json)
+//! Phase 1 provides the `ports.json` schema model and loader; network Quadlet
+//! reconciliation and the allocator are implemented in Phase 2.
 
-/// Placeholder for Phase 2
-pub fn placeholder() {
-    println!("Networking module - Phase 2");
-}
+pub mod ports;

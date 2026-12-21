@@ -189,6 +189,7 @@ mod config_tests {
             protocol: "http".to_string(),
             websocket: true,
             compression: true,
+            headers: std::collections::HashMap::new(),
             networks: vec![
                 NetworkAttachment { name: "public-web".to_string(), alias: Some("api".to_string()) },
                 NetworkAttachment { name: "database".to_string(), alias: None },

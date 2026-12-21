@@ -1,8 +1,8 @@
-//! Registry module - Phase 1 placeholder
-//!
-//! Derived registry.json builder & release history tracker
+//! Derived registry module (`@runtime/registry.json`).
 
-/// Placeholder for Phase 1
-pub fn placeholder() {
-    println!("Registry module - Phase 1");
-}
+pub mod builder;
+
+pub use builder::{
+    build_registry, build_registry_with_timestamp, load_registry, registry_path, write_registry,
+    DerivedRegistry, NetworkMembership, RegistryDatabase, RegistryService, RegistryStatic,
+};

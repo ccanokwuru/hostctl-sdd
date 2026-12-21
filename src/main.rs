@@ -42,6 +42,7 @@ fn init_tracing() {
 
     fmt()
         .with_env_filter(filter)
+        .with_writer(std::io::stderr)
         .with_target(false)
         .with_thread_ids(false)
         .with_file(false)

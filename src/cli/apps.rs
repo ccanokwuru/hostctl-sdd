@@ -1,9 +1,12 @@
 //! Apps commands: scan, list, status, deploy, rollback, remove, start, stop, restart, logs
 
-use clap::{Args, Parser, Subcommand};
-use std::path::PathBuf;
+use clap::{Args, Subcommand};
 
+use crate::core::context::HostContext;
 use crate::core::errors::{HostctlError, Result};
+use crate::discovery::{validate_conflicts, DiscoveryManager};
+use crate::networking::ports::load_ports;
+use crate::registry::{build_registry, load_registry, registry_path, write_registry};
 
 /// Apps management commands
 #[derive(Debug, Subcommand)]
@@ -188,39 +191,142 @@ impl AppsCmd {
     }
 }
 
-/// Scan for apps
+/// Scan for apps, validate all manifests, and regenerate `@runtime/registry.json`.
 fn scan_cmd(args: ScanArgs, global: crate::cli::GlobalFlags) -> Result<()> {
-    let ctx = crate::core::context::HostContext::new_readonly(
-        global.root.as_deref(),
-        global.lock_timeout,
-    )?;
-
-    // Placeholder implementation
-    if !global.json {
-        println!("Scanning for apps in {}...", ctx.root.display());
-        println!("  @statics/: (not yet implemented)");
-        println!("  @web-services/: (not yet implemented)");
+    if matches!(args.format, OutputFormat::Yaml) {
+        return Err(HostctlError::Unsupported(
+            "YAML output is not supported; use --json".to_string(),
+        ));
     }
 
-    Err(HostctlError::Unsupported(
-        "Scan not yet implemented (Phase 1)".to_string(),
-    ))
+    // SPEC-02.R1/R2: `scan` mutates registry under an exclusive lock;
+    // `scan --dry-run` is read-only and takes a shared lock.
+    let ctx = if global.dry_run {
+        HostContext::new_readonly(global.root.as_deref(), global.lock_timeout)?
+    } else {
+        HostContext::new(global.root.as_deref(), global.lock_timeout)?
+    };
+
+    let discovered = DiscoveryManager::scan(&ctx.root)?;
+    let ports = load_ports(&ctx.root)?;
+    validate_conflicts(&discovered, ports.as_ref())?;
+    let registry = build_registry(&ctx.root, &discovered, ports.as_ref())?;
+
+    if !global.dry_run {
+        write_registry(&ctx.root, &registry)?;
+    }
+
+    let json_output = global.json || matches!(args.format, OutputFormat::Json);
+    if json_output {
+        println!("{}", serde_json::to_string_pretty(&registry)?);
+    } else if global.dry_run {
+        println!(
+            "DRY RUN: scanned {} network(s), {} database(s), {} static app(s), {} web service(s); registry not written",
+            registry.networks.len(),
+            registry.databases.len(),
+            registry.statics.len(),
+            registry.services.len()
+        );
+    } else {
+        println!(
+            "Scanned {} network(s), {} database(s), {} static app(s), {} web service(s)",
+            registry.networks.len(),
+            registry.databases.len(),
+            registry.statics.len(),
+            registry.services.len()
+        );
+        println!("Registry written to {}", registry_path(&ctx.root).display());
+    }
+
+    Ok(())
 }
 
-/// List apps
+/// List registered static apps and web services with domains and enabled state.
 fn list_cmd(args: ListArgs, global: crate::cli::GlobalFlags) -> Result<()> {
-    let ctx = crate::core::context::HostContext::new_readonly(
-        global.root.as_deref(),
-        global.lock_timeout,
-    )?;
-
-    if !global.json {
-        println!("Listing apps from {}...", ctx.root.display());
+    if matches!(args.format, OutputFormat::Yaml) {
+        return Err(HostctlError::Unsupported(
+            "YAML output is not supported; use --json".to_string(),
+        ));
     }
 
-    Err(HostctlError::Unsupported(
-        "List not yet implemented (Phase 1)".to_string(),
-    ))
+    let ctx = HostContext::new_readonly(global.root.as_deref(), global.lock_timeout)?;
+
+    // Prefer the derived registry; if it has not been generated yet, compute an
+    // equivalent read-only view from the manifests without mutating disk.
+    let registry = match load_registry(&ctx.root) {
+        Ok(registry) => registry,
+        Err(HostctlError::NotFound(_)) => {
+            let discovered = DiscoveryManager::scan(&ctx.root)?;
+            let ports = load_ports(&ctx.root)?;
+            validate_conflicts(&discovered, ports.as_ref())?;
+            build_registry(&ctx.root, &discovered, ports.as_ref())?
+        }
+        Err(e) => return Err(e),
+    };
+
+    let show_statics = matches!(
+        args.type_filter,
+        None | Some(AppTypeFilter::Static) | Some(AppTypeFilter::All)
+    );
+    let show_services = matches!(
+        args.type_filter,
+        None | Some(AppTypeFilter::Service) | Some(AppTypeFilter::All)
+    );
+
+    let json_output = global.json || matches!(args.format, OutputFormat::Json);
+    if json_output {
+        let statics = if show_statics {
+            serde_json::to_value(&registry.statics)?
+        } else {
+            serde_json::json!([])
+        };
+        let services = if show_services {
+            serde_json::to_value(&registry.services)?
+        } else {
+            serde_json::json!([])
+        };
+        let output = serde_json::json!({
+            "statics": statics,
+            "services": services,
+        });
+        println!("{}", serde_json::to_string_pretty(&output)?);
+    } else {
+        println!("{:<9} {:<24} {:<8} {}", "TYPE", "NAME", "ENABLED", "DOMAINS");
+        let mut printed = false;
+        if show_statics {
+            for app in &registry.statics {
+                println!(
+                    "{:<9} {:<24} {:<8} {}",
+                    "static",
+                    app.name,
+                    if app.enabled { "yes" } else { "no" },
+                    app.domains.join(", ")
+                );
+                printed = true;
+            }
+        }
+        if show_services {
+            for svc in &registry.services {
+                println!(
+                    "{:<9} {:<24} {:<8} {}",
+                    "service",
+                    svc.name,
+                    if svc.enabled { "yes" } else { "no" },
+                    if svc.domains.is_empty() {
+                        "(private)".to_string()
+                    } else {
+                        svc.domains.join(", ")
+                    }
+                );
+                printed = true;
+            }
+        }
+        if !printed {
+            println!("No apps or services found.");
+        }
+    }
+
+    Ok(())
 }
 
 /// Show app status

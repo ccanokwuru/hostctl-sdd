@@ -5,6 +5,7 @@
 - **Entry Criteria**: SDD Kit reviewed and Rust toolchain (`rustc` / `cargo` stable) ready.
 
 ## Tasks
+
 - [ ] Initialize standalone Cargo package `hostctl` with module layout from `01-ARCHITECTURE.md`.
 - [ ] Implement `core::errors` (`HostctlError` mapped to exit codes `0..=8` in `SPEC-07`).
 - [ ] Implement `core::config` (`HOSTCTL_ROOT` resolution, `host.json` load/save).
@@ -15,5 +16,6 @@
 - [ ] Produce `scripts/install-vps.sh` per `SPEC-11`.
 
 ## Verification Gate
+
 - Unit tests pass for path-traversal rejection, atomic write, `0600` permissions, and `flock` contention timeout.
 - `hostctl init --root /tmp/test-host` creates the full directory tree idempotently.

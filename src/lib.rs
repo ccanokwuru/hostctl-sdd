@@ -5,8 +5,7 @@
 
 pub mod cli;
 pub mod core;
-
-#[cfg(test)]
-mod tests {
-    // Integration tests can go here
-}
+pub mod discovery;
+pub mod manifest;
+pub mod networking;
+pub mod registry;
