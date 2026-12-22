@@ -8,4 +8,7 @@ pub mod core;
 pub mod discovery;
 pub mod manifest;
 pub mod networking;
+pub mod quadlet;
+pub mod reconcile;
 pub mod registry;
+pub mod runtime;
