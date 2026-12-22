@@ -19,6 +19,8 @@ panic = "abort"
 clap = { version = "4.5", features = ["derive", "env", "help", "usage", "string"] }
 # Async runtime
 tokio = { version = "1.39", features = ["full", "rt-multi-thread", "macros", "fs", "process", "signal", "time"] }
+# Async traits for runtime CLI adapters
+async-trait = "0.1"
 # Serialization
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
@@ -53,12 +55,14 @@ chrono = { version = "0.4", features = ["serde"] }
 # Hex
 hex = "0.4"
 
+# Phase 2: Quadlet content hashing (SPEC-03.R1)
+sha2 = "0.10"
+
 # Phase 5+ (commented for Phase 0)
 # axum = { version = "0.7", features = ["ws", "json", "form", "multipart"] }
 # askama = "0.12"
 # argon2 = "0.5"
 # hmac = "0.12"
-# sha2 = "0.10"
 # jsonwebtoken = "9"
 # tower = "0.4"
 # tower-http = { version = "0.5", features = ["cors", "trace", "fs", "compression"] }

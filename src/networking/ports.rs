@@ -115,3 +115,80 @@ pub fn save_ports(root: &Path, ports: &PortAllocations) -> Result<()> {
         .map_err(|e| HostctlError::validation(format!("Failed to serialize ports.json: {}", e)))?;
     write_atomic(&ports_path(root), &content)
 }
+
+impl PortAllocations {
+    /// Return the set of ports that must never be allocated (reserved ports).
+    pub fn reserved_set(&self) -> HashSet<u16> {
+        let mut set: HashSet<u16> = self.reserved.iter().copied().collect();
+        set
+    }
+
+    /// Check whether a port is within the allocatable range and not reserved.
+    pub fn is_allocatable(&self, port: u16) -> bool {
+        port >= self.range_start
+            && port <= self.range_end
+            && !self.reserved_set().contains(&port)
+    }
+
+    /// Allocate a host port for `service`.
+    ///
+    /// If `preferred` is `Some(port)` and it's free, use it. Otherwise scan the
+    /// range from `range_start` upward for the first unused, non-reserved port.
+    /// Returns the allocated port. Persists to `@runtime/ports.json` if `root`
+    /// is provided.
+    pub fn allocate(
+        &mut self,
+        root: Option<&Path>,
+        service: &str,
+        preferred: Option<u16>,
+    ) -> Result<u16> {
+        validate_name(service)?;
+
+        // Reuse an existing stable allocation (SPEC-05.R8).
+        if let Some(existing) = self.allocations.get(service) {
+            return Ok(*existing);
+        }
+
+        // Try preferred port first.
+        if let Some(pref) = preferred {
+            if self.is_allocatable(pref) && !self.allocations.values().any(|&p| p == pref) {
+                self.allocations.insert(service.to_string(), pref);
+                if let Some(r) = root {
+                    save_ports(r, self)?;
+                }
+                return Ok(pref);
+            }
+            return Err(HostctlError::validation(format!(
+                "Preferred port {pref} is not available for service '{service}'"
+            )));
+        }
+
+        // Scan range for first free port.
+        for port in self.range_start..=self.range_end {
+            if self.is_allocatable(port)
+                && !self.allocations.values().any(|&p| p == port)
+            {
+                self.allocations.insert(service.to_string(), port);
+                if let Some(r) = root {
+                    save_ports(r, self)?;
+                }
+                return Ok(port);
+            }
+        }
+
+        Err(HostctlError::validation(format!(
+            "No free host port in range {}..={} for service '{service}'",
+            self.range_start, self.range_end
+        )))
+    }
+
+    /// Release the port allocated to `service`, if any. Persists if `root` is
+    /// provided. Idempotent: releasing an unknown service is a no-op.
+    pub fn release(&mut self, root: Option<&Path>, service: &str) -> Result<()> {
+        self.allocations.remove(service);
+        if let Some(r) = root {
+            save_ports(r, self)?;
+        }
+        Ok(())
+    }
+}

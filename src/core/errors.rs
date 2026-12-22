@@ -179,6 +179,11 @@ impl HostctlError {
     pub fn invalid_argument(msg: impl Into<String>) -> Self {
         HostctlError::InvalidArgument(msg.into())
     }
+
+    /// Create a JSON error
+    pub fn json_error(e: serde_json::Error) -> Self {
+        HostctlError::JsonError(e)
+    }
 }
 
 /// Result type alias for hostctl operations
