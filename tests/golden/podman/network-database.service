@@ -1,0 +1,14 @@
+# Managed by hostctl - DO NOT EDIT
+# hostctl-sha256: 14f9921ce8fd1022b4d9597bb88ef0551ed1ad19f15a486b11a5750b815ad494
+
+[Unit]
+Description=hostctl managed network database
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStartPre=-podman network rm hostctl-net-database
+ExecStart=podman network create --driver bridge --internal hostctl-net-database
+
+[Install]
+WantedBy=default.target

@@ -11,7 +11,8 @@
 - **SPEC-06.R1**: Supported engines: `postgres` (default image `docker.io/library/postgres:17-alpine`) and `mariadb` (`docker.io/library/mariadb:11.4`).
 - **SPEC-06.R2**: Both engines are optional. Neither is installed unless `hostctl db install <engine>` (or Web UI Install) is triggered.
 - **SPEC-06.R3 — Low-RAM Guard**: If total system RAM < `1536 MB` and one DB engine is already enabled, attempting to install/enable a second DB engine MUST emit a warning and require `--force` (CLI) or explicit modal confirmation (Web UI).
-- **SPEC-06.R4 — Default Postgres Tuning**: Quadlet `Exec` passes `-c shared_buffers=96MB -c max_connections=20 -c work_mem=2MB -c maintenance_work_mem=32MB -c effective_cache_size=256MB -c max_wal_size=512MB`.
+- **SPEC-06.R4 — Default Postgres Tuning**: The generated systemd unit passes `-c shared_buffers=96MB -c max_connections=20 -c work_mem=2MB -c maintenance_work_mem=32MB -c effective_cache_size=256MB -c max_wal_size=512MB` after the `postgres:17-alpine` image in `ExecStart`.
+- **SPEC-06.R4a — Runtime-Agnostic Units**: Database engine units follow the native systemd shape in `SPEC-03` and invoke the configured OCI runtime (`<runtime> pull` / `<runtime> run`); when `runtime.kind == "docker"` they include `Environment=DOCKER_HOST=unix://%t/docker.sock`.
 - **SPEC-06.R5 — Separate Storage**: Postgres stores data in `@data/postgres`; MariaDB stores data in `@data/mariadb`. Data directories MUST NEVER be shared.
 
 ---
@@ -29,7 +30,7 @@
 ## 3. Backups, Retention & Safe Restore
 
 - **SPEC-06.R9 — Logical Backups**:
-  - `hostctl db backup <engine>`: runs `podman exec <container> pg_dumpall` or per-DB `pg_dump` / `mariadb-dump` piped directly to gzip (`@data/backups/<engine>/<engine>-YYYYMMDD-HHMMSS.sql.gz`, mode `0600`).
+  - `hostctl db backup <engine>`: runs `<runtime> exec <container> pg_dumpall` or per-DB `pg_dump` / `mariadb-dump` piped directly to gzip (`@data/backups/<engine>/<engine>-YYYYMMDD-HHMMSS.sql.gz`, mode `0600`).
   - Prunes local backups older than `backup.retentionDays` (default 7).
   - If `backup.externalHook` is configured (e.g., an executable path configured in `@config/host.json`, NOT inside app dirs), invokes it with `BACKUP_FILE` path.
 - **SPEC-06.R10 — Scheduled Timer**: `hostctl db install` configures a `systemd --user` timer (`hostctl-db-backup-<engine>.timer`) running `hostctl db backup <engine>` on `backup.scheduleCron`.

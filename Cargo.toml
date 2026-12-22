@@ -55,7 +55,7 @@ chrono = { version = "0.4", features = ["serde"] }
 # Hex
 hex = "0.4"
 
-# Phase 2: Quadlet content hashing (SPEC-03.R1)
+# Phase 2: Unit content hashing (SPEC-03.R1)
 sha2 = "0.10"
 
 # Phase 5+ (commented for Phase 0)

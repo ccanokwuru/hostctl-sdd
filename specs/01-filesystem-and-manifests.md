@@ -25,6 +25,10 @@
   "acmeStaging": false,
   "caddyImage": "docker.io/library/caddy:2-alpine",
   "caddyMemoryLimit": "64m",
+  "runtime": {
+    "kind": "podman",
+    "binary": null
+  },
   "releaseRetention": 5,
   "staticRetention": 5,
   "ui": {
@@ -42,6 +46,7 @@
 
 - **SPEC-01.R3**: `acmeEmail` MUST be a valid email address; `releaseRetention` and `staticRetention` MUST be integers in `1..=50`.
 - **SPEC-01.R4**: `ui.listen` MUST bind to `127.0.0.1:<port>` unless `ui.publicExposure.enabled` is handled through Caddy (never bind `axum` directly to `0.0.0.0`).
+- **SPEC-01.R4a — OCI Runtime Selection**: `runtime.kind` MUST be `"podman"` (default when omitted) or `"docker"`; `runtime.binary` is an optional safe CLI path/name override (defaults to the canonical binary for `kind`) and MUST reject whitespace and shell metacharacters. One runtime kind applies to the whole host (`ADR-007`).
 
 ---
 

@@ -15,7 +15,7 @@ pub enum NetworksCmd {
     /// Inspect a network
     Inspect(InspectArgs),
 
-    /// Sync networks (generate Quadlet .network files)
+    /// Sync networks (generate systemd network service units)
     Sync(SyncArgs),
 
     /// Remove a network

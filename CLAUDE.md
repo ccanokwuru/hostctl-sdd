@@ -18,9 +18,9 @@ Guidance for **Claude Code** when working in this repository (`hostctl` SDD Kit 
    - Backend + CLI + Web UI live in a single Rust crate (`clap` + `tokio` + `serde` + `axum` + `askama` + `argon2`).
    - Web UI uses server-rendered HTML + embedded HTMX + `@alpinejs/csp` (no `'unsafe-eval'`, no Node/npm toolchain).
    - Web UI runs via `systemd --user` socket activation (`hostctl-ui.socket`) with idle shutdown (`SPEC-08.R2`).
-   - All subprocess calls (`podman`, `systemctl`, `caddy`, `pg_dump`, `mariadb-dump`) use argument arrays, never shell strings.
+   - All subprocess calls (configured OCI runtime `podman`/`docker`, `systemctl`, `caddy`, `pg_dump`, `mariadb-dump`) use argument arrays, never shell strings.
    - All state mutations hold advisory `flock` on `@runtime/locks/hostctl.lock` and perform atomic temp-file writes.
 4. **Before Finishing Any Task**:
-   - Run the phase's Verification Gate tests (`cargo test --lib`, `cargo test --test snapshots`, and Linux Podman integration tests where applicable).
+   - Run the phase's Verification Gate tests (`cargo test --lib`, `cargo test --test snapshots`, and Linux OCI runtime integration tests where applicable).
    - Cross-check your changes against [verification/ACCEPTANCE-CHECKLIST.md](./verification/ACCEPTANCE-CHECKLIST.md) and [verification/RESOURCE-BUDGET.md](./verification/RESOURCE-BUDGET.md).
-   - Never claim tests or Podman checks passed unless actually executed and observed after your final edit.
+   - Never claim tests or runtime checks passed unless actually executed and observed after your final edit.

@@ -61,7 +61,7 @@ api.example.com {
     }
 }
 ```
-- **SPEC-04.R4**: Upstream target MUST use `<network_alias>:<internalPort>` (not host IP), relying on Podman DNS on `public-web`.
+- **SPEC-04.R4**: Upstream target MUST use `<network_alias>:<internalPort>` (not host IP), relying on the OCI runtime's bridge network DNS (`hostctl-net-public-web`) on the configured runtime.
 - **SPEC-04.R5**: If `compression == false`, omit `encode zstd gzip`.
 
 ### 2.3 Opt-in Web UI Admin Block
@@ -86,9 +86,9 @@ panel.example.com {
 - **SPEC-04.R8**:
   1. Write compiled output to `@config/generated/routes.caddy.tmp`.
   2. Validate syntax inside a container/staging check **before** replacing the active file:
-     - Mount or run `podman exec hostctl-caddy caddy validate --config /etc/caddy/Caddyfile` (or validate a staging config against `/etc/caddy/generated/routes.caddy.tmp` using `podman run --rm` / staged import so live `routes.caddy` is never touched if invalid!).
-     - Preferred zero-risk mechanism: mount `@config/generated` at `/etc/caddy/generated`, validate `routes.caddy.tmp` via `podman exec hostctl-caddy caddy validate --adapter caddyfile --config /etc/caddy/generated/routes.caddy.tmp` (wrapping global options or validating a combined temp `Caddyfile.validate`).
+     - Mount or run `<runtime> exec hostctl-caddy caddy validate --config /etc/caddy/Caddyfile` (or validate a staging config against `/etc/caddy/generated/routes.caddy.tmp` using `<runtime> run --rm` / staged import so live `routes.caddy` is never touched if invalid!).
+     - Preferred zero-risk mechanism: mount `@config/generated` at `/etc/caddy/generated`, validate `routes.caddy.tmp` via `<runtime> exec hostctl-caddy caddy validate --adapter caddyfile --config /etc/caddy/generated/routes.caddy.tmp` (wrapping global options or validating a combined temp `Caddyfile.validate`).
   3. Copy current `@config/generated/routes.caddy` (if present) to `routes.caddy.bak`.
   4. Atomically `rename` `routes.caddy.tmp` -> `routes.caddy`.
-  5. Execute `podman exec hostctl-caddy caddy reload --config /etc/caddy/Caddyfile`.
+  5. Execute `<runtime> exec hostctl-caddy caddy reload --config /etc/caddy/Caddyfile`.
   6. If `reload` fails, restore `routes.caddy.bak` -> `routes.caddy` and re-run `caddy reload`, returning error `7` (`CADDY_RELOAD_FAILED`).

@@ -144,24 +144,24 @@ impl HostContext {
         self.root.join("@runtime/locks/hostctl.lock")
     }
 
-    /// Get the quadlet directory
-    pub fn quadlet_dir(&self) -> PathBuf {
-        self.root.join("@quadlet")
+    /// Get the generated systemd units staging directory
+    pub fn units_dir(&self) -> PathBuf {
+        self.root.join("@units")
     }
 
-    /// Get the quadlet networks directory
-    pub fn quadlet_networks_dir(&self) -> PathBuf {
-        self.root.join("@quadlet/networks")
+    /// Get the network units directory
+    pub fn units_networks_dir(&self) -> PathBuf {
+        self.root.join("@units/networks")
     }
 
-    /// Get the quadlet volumes directory
-    pub fn quadlet_volumes_dir(&self) -> PathBuf {
-        self.root.join("@quadlet/volumes")
+    /// Get the volume units directory
+    pub fn units_volumes_dir(&self) -> PathBuf {
+        self.root.join("@units/volumes")
     }
 
-    /// Get the quadlet services directory
-    pub fn quadlet_services_dir(&self) -> PathBuf {
-        self.root.join("@quadlet/services")
+    /// Get the service units directory
+    pub fn units_services_dir(&self) -> PathBuf {
+        self.root.join("@units/services")
     }
 
     /// Get the bin directory

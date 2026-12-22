@@ -1,0 +1,14 @@
+# Managed by hostctl - DO NOT EDIT
+# hostctl-sha256: 9aa25e3c0faaca2ebfbcf3b8f8ddd438d12d25aab785cd62ab43350834fe70ea
+
+[Unit]
+Description=hostctl managed network database
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStartPre=-docker network rm hostctl-net-database
+ExecStart=docker network create --driver bridge --internal hostctl-net-database
+
+[Install]
+WantedBy=default.target

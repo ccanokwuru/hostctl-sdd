@@ -1,4 +1,4 @@
-# SPEC-05: Named Podman Networks & Optional Port Management
+# SPEC-05: Named OCI Networks & Optional Port Management
 
 - **Status**: Normative
 - **Schema Refs**: `schemas/network.schema.json`, `schemas/ports.schema.json`
@@ -25,13 +25,13 @@
 
 - **SPEC-05.R3**: Application and database manifests declare networks; `NetworkManager` computes membership dynamically during `scan`/`sync`.
 - **SPEC-05.R4**: `hostctl network remove <name>` MUST refuse removal (exit code `3` / HTTP `409`) if any `WebService` or `DatabaseEngine` (even disabled, unless `--force`) still references `<name>` in its manifest.
-- **SPEC-05.R5**: `hostctl network sync` reconciles Quadlet `.network` units against `@networks/*.json`, creating missing networks and removing orphaned `hostctl`-managed networks with zero remaining references.
+- **SPEC-05.R5**: `hostctl network sync` reconciles generated `hostctl-net-<name>.service` units against `@networks/*.json`, creating missing runtime networks (namespaced `hostctl-net-<name>` for both Podman and Docker) and removing orphaned `hostctl`-managed networks with zero remaining references.
 
 ---
 
 ## 3. Optional Host Port Allocator (`@runtime/ports.json`)
 
-- **SPEC-05.R6**: By default (`publishHostPort: false`), web services DO NOT bind any host port. Caddy reaches them via Podman bridge DNS (`<alias>:<internalPort>`).
+- **SPEC-05.R6**: By default (`publishHostPort: false`), web services DO NOT bind any host port. Caddy reaches them via OCI bridge network DNS (`<alias>:<internalPort>`) on the configured runtime's built-in bridge network (Podman Netavark/aardvark-dns or Docker embedded DNS).
 - **SPEC-05.R7**: When a service sets `publishHostPort: true`, `PortAllocator` assigns an unused port in `31000..=31999`, skipping `reserved` ports (`[22, 80, 443, 5432, 3306, 9090]` + `host.ui.listen` port) and persisting the mapping in `@runtime/ports.json`:
 
 ```json

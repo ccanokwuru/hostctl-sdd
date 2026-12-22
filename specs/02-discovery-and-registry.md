@@ -28,7 +28,7 @@ On `DiscoveryManager::scan(root)`:
 
 ## 3. Cross-Manifest Conflict & Integrity Rules
 
-Validation MUST fail atomically (preventing registry update, Quadlet writes, or Caddy reload) if ANY enabled resource violates:
+Validation MUST fail atomically (preventing registry update, unit writes, or Caddy reload) if ANY enabled resource violates:
 - **SPEC-02.R4 — Unique Resource Names**: No duplicate names within or across `@statics` and `@web-services`.
 - **SPEC-02.R5 — Unique Domains**: No domain in `domains[]` (including expanded `www.` alias when `wwwRedirect` is `"to-apex"` or `"to-www"`) may collide across two enabled apps/services or with `ui.publicExposure.domain`.
 - **SPEC-02.R6 — Valid Network References**: Every `networks[].name` declared by a `WebService` or `DatabaseEngine` MUST exist in `@networks/` and have `enabled: true`.

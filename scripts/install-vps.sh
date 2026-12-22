@@ -123,6 +123,8 @@ check_ubuntu() {
 install_packages() {
     log "Installing required packages..."
 
+    # Install OCI runtime backend (podman default, docker optional)
+    # The runtime can be changed via host.json runtime.kind after init
     apt-get update
     apt-get install -y \
         podman \
@@ -140,7 +142,7 @@ install_packages() {
         iptables \
         net-tools
 
-    success "Packages installed"
+    success "Packages installed (Podman default; Docker optional via runtime.kind config)"
 }
 
 # Create deploy user
@@ -418,9 +420,9 @@ verify_installation() {
         "@data/backups/postgres"
         "@data/backups/mariadb"
         "@runtime/locks"
-        "@quadlet/networks"
-        "@quadlet/volumes"
-        "@quadlet/services"
+        "@units/networks"
+        "@units/volumes"
+        "@units/services"
         "bin"
     )
 
