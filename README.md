@@ -1,58 +1,168 @@
-# `hostctl` Spec-Driven Development (SDD) Kit
+# `hostctl` — Lightweight VPS Management for Resource-Constrained Servers
 
-Welcome to the Spec-Driven Development (SDD) Kit for **`hostctl`** — a lightweight, standalone Rust VPS management tool (CLI + socket-activated Web UI) designed for resource-constrained Linux servers (**1 vCPU · 1 GB RAM · 25 GB SSD**) running **Caddy**, **rootless Podman + systemd Quadlet**, **named networks**, **optional shared PostgreSQL/MariaDB**, and **Turborepo CI/CD artifact deployments**.
-
-> **Status**: Specifications, JSON Schemas, ADRs, Phased Roadmap, and Verification Matrix complete. Ready for Phase 0 implementation.
+**`hostctl`** is a single-binary Rust tool that gives you a CLI and web dashboard to manage applications on a minimal Linux VPS (1 vCPU · 1 GB RAM · 25 GB SSD). Think of it as a lightweight, self-hosted alternative to cloud PaaS platforms — built for bare metal VPS servers that can't afford Kubernetes or heavyweight containers.
 
 ---
 
-## 1. How to Use This SDD Kit
+## The Problem It Solves
 
-1. **Read the non-negotiables first**: [`00-CONSTITUTION.md`](./00-CONSTITUTION.md), [`01-ARCHITECTURE.md`](./01-ARCHITECTURE.md), and [`02-GLOSSARY.md`](./02-GLOSSARY.md).
-2. **Understand key design trade-offs**: Read [`adr/`](./adr/) (`ADR-001` through `ADR-006`).
-3. **Implement strictly in phase order**: Work through [`phases/PHASE-0-foundation-and-bootstrap.md`](./phases/PHASE-0-foundation-and-bootstrap.md) through [`phases/PHASE-6-cicd-hardening-and-release.md`](./phases/PHASE-6-cicd-hardening-and-release.md).
-4. **Never invent manifest fields or Caddy directives**: All contracts are normatively defined in [`specs/`](./specs/) and [`schemas/`](./schemas/).
-5. **Verify every phase before advancing**: Use [`verification/TEST-STRATEGY.md`](./verification/TEST-STRATEGY.md), [`verification/RESOURCE-BUDGET.md`](./verification/RESOURCE-BUDGET.md), and [`verification/ACCEPTANCE-CHECKLIST.md`](./verification/ACCEPTANCE-CHECKLIST.md).
+Deploying and managing web applications on a $5/month VPS is surprisingly hard because:
 
----
+1. **Traditional tools are too heavy**: Docker Compose + Traefik + Portainer + databases easily eat 500MB+ RAM.
+2. **No built-in multi-tenant security**: Apps can accidentally access each other's data.
+3. **Manual config drift**: Hand-editing Caddyfiles and `podman run` commands leads to inconsistency.
+4. **Zero idle memory**: Even when no one's using the admin UI, it still consumes precious RAM.
 
-## 2. Repository Map
-
-| Directory / File | Purpose |
-| :--- | :--- |
-| [`AGENTS.md`](./AGENTS.md) | Universal AI coding agent operating manual and phase workflow |
-| [`CLAUDE.md`](./CLAUDE.md) | Claude Code session rules and spec-first guardrails |
-| [`00-CONSTITUTION.md`](./00-CONSTITUTION.md) | Immutable architectural invariants, safety rules, and 1 GB RAM principles |
-| [`01-ARCHITECTURE.md`](./01-ARCHITECTURE.md) | System context, component boundaries, memory budget, and `/opt/host/` layout |
-| [`02-GLOSSARY.md`](./02-GLOSSARY.md) | Canonical domain terminology used across all specs and schemas |
-| [`adr/`](./adr/) | Six Architecture Decision Records explaining *why* choices were made |
-| [`specs/`](./specs/) | Eleven normative specifications (`SPEC-01` .. `SPEC-11`) |
-| [`schemas/`](./schemas/) | Seven JSON Schema (Draft 2020-12) machine-checkable contracts |
-| [`phases/`](./phases/) | Seven ordered delivery phases (`PHASE-0` .. `PHASE-6`) with task checklists |
-| [`verification/`](./verification/) | Test strategy, resource budget enforcement, and traceability matrix |
+**`hostctl` solves all of these** with a different philosophy:
 
 ---
 
-## 3. Specification Index
+## Key Ideas
 
-| ID | Spec File | Covers |
-| :--- | :--- | :--- |
-| `SPEC-01` | [`specs/01-filesystem-and-manifests.md`](./specs/01-filesystem-and-manifests.md) | `/opt/host/` tree, `host.json`, `@statics`, `@web-services`, `@infrastructure`, `@networks` |
-| `SPEC-02` | [`specs/02-discovery-and-registry.md`](./specs/02-discovery-and-registry.md) | Scanner algorithm, conflict rules, `flock` locking, derived `registry.json` |
-| `SPEC-03` | [`specs/03-reconciliation-and-quadlet.md`](./specs/03-reconciliation-and-quadlet.md) | Desired vs actual state diff, Quadlet unit generation, health checks, rollback |
-| `SPEC-04` | [`specs/04-caddy-routing-and-tls.md`](./specs/04-caddy-routing-and-tls.md) | Safe routing DSL, `routes.caddy` compiler, `caddy validate` + atomic reload |
-| `SPEC-05` | [`specs/05-networking-and-ports.md`](./specs/05-networking-and-ports.md) | Named Podman networks, DNS aliases, internal isolation, optional host ports `31000–31999` |
-| `SPEC-06` | [`specs/06-databases-and-backups.md`](./specs/06-databases-and-backups.md) | Optional PostgreSQL 17 & MariaDB 11.4, per-app roles/DBs, dump/restore, retention |
-| `SPEC-07` | [`specs/07-cli-interface.md`](./specs/07-cli-interface.md) | `clap` CLI grammar, flags, exit codes, JSON output, confirmation prompts |
-| `SPEC-08` | [`specs/08-web-ui-and-http-api.md`](./specs/08-web-ui-and-http-api.md) | Socket-activated Axum server, HTMX + Alpine SSR console, SSE logs, API v1 |
-| `SPEC-09` | [`specs/09-security-auth-and-secrets.md`](./specs/09-security-auth-and-secrets.md) | Argon2id auth, HTTP-only cookies, CSRF, CIDR allowlist, CI tokens, `.env` masking |
-| `SPEC-10` | [`specs/10-cicd-and-turborepo-integration.md`](./specs/10-cicd-and-turborepo-integration.md) | Turborepo + `pnpm deploy` + GitHub Actions, SHA tags, static tarballs, webhook & SSH |
-| `SPEC-11` | [`specs/11-vps-bootstrap-and-operations.md`](./specs/11-vps-bootstrap-and-operations.md) | Ubuntu 24.04 bootstrap, rootless Podman, sysctl port 80, 1–2 GB swap, UFW, pruning |
+### 1. Zero Idle Footprint (1 GB Rule)
+
+The web UI doesn't run at startup — it uses **systemd socket activation**. A tiny socket listener wakes up the `hostctl` web server **only when you connect** (via browser or SSH tunnel), serves your request, and exits when idle. Result: **0 MB RAM used when nobody's managing the server**.
+
+```
+Browser → SSH Tunnel → hostctl UI (spawned on-demand)
+                           ↓
+                Your app container still runs
+```
+
+### 2. Everything is Declarative Manifests
+
+Instead of imperative commands, you describe your stack in JSON:
+
+- `app.json` — Define an app (static site or container service)
+- `@networks/*.json` — Define Podman bridge networks  
+- `@infrastructure/databases/` — Optional PostgreSQL or MariaDB
+
+`hostctl` reconciles these manifests against reality: generates Quadlet files, configures Caddy, and keeps everything in sync.
+
+### 3. Single Self-Contained Binary
+
+No Node.js, no npm, no external assets. The entire CLI + web UI compiles into one ~5MB Rust binary. Deploys from CI via `tar.gz` artifacts or OCI images pulled from GitHub Container Registry.
+
+### 4. Safe, Structured Routing
+
+Never hand-inject Caddy configuration. `hostctl` compiles a **bounded DSL** from your `app.json`:
+
+```json
+{
+  "domains": ["example.com", "www.example.com"],
+  "wwwRedirect": true,
+  "spa": true,
+  "compression": "zstd"
+}
+```
+
+→ Safely generates `routes.caddy` → validated → atomically swapped → Caddy reloaded.
+
+### 5. Quadlet Owns Everything
+
+Containers are managed via **systemd Quadlet** files (`.container`, `.network`, `.volume`), not ad-hoc `podman run`. This gives you:
+
+- Proper restart policies
+- Resource limits (`MemoryMax`)
+- Journald integration
+- Dependency ordering
 
 ---
 
-## 4. Recommended Coding Agent Prompt Pattern
+## Quick Start (High-Level)
 
-When executing a phase with an AI coding agent:
+```bash
+# Install (one shell script, no build tools needed)
+curl -fsSL https://hostctl.dev/install.sh | sh
 
-> "Read `00-CONSTITUTION.md`, `01-ARCHITECTURE.md`, and `phases/PHASE-X-*.md` along with its referenced `specs/*.md` and `schemas/*.schema.json`. Implement only the deliverables in Phase X, write all tests listed in the phase's Verification Gate, and confirm every acceptance criterion passes before stopping."
+# Bootstrap a new VPS (creates /opt/host layout)
+hostctl init
+
+# Deploy a static site (CI builds → pushes to GitHub Container Registry)
+# CI: ghcr.io/your-app:abc123 -> rsync to /opt/host/@statics/app/releases/abc123
+hostctl deploy static app-name
+
+# Deploy a container service
+hostctl deploy service api --image ghcr.io/api:v1.2.3
+
+# Open the web UI (SSH tunnel)
+ssh -L 9090:127.0.0.1:9090 vps
+# Then visit http://127.0.0.1:9090 in your browser
+```
+
+---
+
+## Architecture Overview
+
+```
+┌─────────────────┐
+│  GitHub Actions │  →  Builds → OCI Image / tarball artifacts
+└────────┬────────┘                ↑
+         │ deploy API / SSH         │
+         ▼                          │
+┌──────────────────────┐            │
+│   hostctl (15 MB)    │───────────►│
+│   CLI + Web UI       │            │  (Atomic reads/writes)
+│   Socket-activated   │            │
+└──────────────────────┘            │
+         │                            │
+         ├─ Quadlet → systemd --user  │→ Container Lifecycle
+         ├─ Caddy config → reload    │
+         └─ Registry derivation      │
+                                      │
+┌──────────────────────┐             │
+│  Rootless Podman   │◄─────────────┘
+│  (Quadlet managed) │
+└────────────────────┘
+         │
+         ├─ @statics/  → Caddy serves directly
+         ├─ @web-services/ → HTTP reverse proxy via Caddy
+         └─ @infrastructure/ → DB engines (postgres/mariadb)
+```
+
+---
+
+## Repository Structure
+
+This repository is the **Spec-Driven Development (SDD) Kit** — a complete blueprint for building and deploying `hostctl`. It contains:
+
+| Directory | Purpose |
+|-----------|---------|
+| `00-CONSTITUTION.md` | Immutable architectural rules (`CONST-01`..`CONST-14`) |
+| `01-ARCHITECTURE.md` | System design, component boundaries, 1 GB RAM budget |
+| `specs/*.md` | 11 normative specifications (e.g., how reconciliation works) |
+| `schemas/*.schema.json` | JSON Schemas defining manifest contracts |
+| `phases/PHASE-X-*.md` | Ordered implementation roadmap |
+| `adr/ADR-001..ADR-006` | Architecture Decision Records explaining trade-offs |
+
+**Status**: Specifications complete. Ready for Phase 0 implementation (core binary).
+
+---
+
+## Why Rust?
+
+- **No runtime overhead**: Single binary, no GC or JIT
+- **Memory safety**: Prevent accidental memory leaks in a 1 GB environment  
+- **Deterministic builds**: Reproducible, auditable binaries
+- **Async I/O**: Efficient for concurrent container management
+
+---
+
+## Target Audience
+
+- **VPS owners** on $5 DigitalOcean, Linode, Vultr, Hetzner servers
+- **Developers** who want to self-host without Kubernetes complexity
+- **Security-conscious operators** who value declarative, auditable state
+- **Resource-constrained environments** (1GB RAM is the target ceiling)
+
+---
+
+## Contributing
+
+See [AGENTS.md](./AGENTS.md) for the development workflow. This is a spec-first project: never implement a feature without reading the corresponding specification first.
+
+---
+
+## License
+
+MIT — Build your own lightweight PaaS.
