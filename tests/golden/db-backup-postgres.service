@@ -1,0 +1,9 @@
+# Managed by hostctl - DO NOT EDIT
+# hostctl-sha256: 03502d38f77e690c4573bb240801cf42329cac99948d0a0ac60e6bbf6167094c
+
+[Unit]
+Description=hostctl database backup (postgres)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/hostctl db backup postgres

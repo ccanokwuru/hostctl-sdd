@@ -75,9 +75,9 @@ pub enum Commands {
     #[command(subcommand)]
     Networks(networks::NetworksCmd),
 
-    /// Database management
-    #[command(subcommand)]
-    Databases(databases::DatabasesCmd),
+    /// Database management (`hostctl db ...`)
+    #[command(name = "db", subcommand)]
+    Db(databases::DbCmd),
 
     /// Caddy routing management
     #[command(subcommand)]
@@ -115,7 +115,7 @@ impl Cli {
             Commands::System(cmd) => cmd.run(self.global),
             Commands::Apps(cmd) => cmd.run(self.global),
             Commands::Networks(cmd) => cmd.run(self.global),
-            Commands::Databases(cmd) => cmd.run(self.global),
+            Commands::Db(cmd) => cmd.run(self.global),
             Commands::Routes(cmd) => cmd.run(self.global),
             Commands::Ports(cmd) => cmd.run(self.global),
             Commands::Infra(cmd) => cmd.run(self.global),
