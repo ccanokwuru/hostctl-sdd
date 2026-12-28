@@ -1,0 +1,8 @@
+public.example.com {
+    root * /srv/sites/public-site/current
+    encode zstd gzip
+    header {
+        X-Frame-Options "SAMEORIGIN"
+    }
+    file_server
+}

@@ -92,37 +92,20 @@ fn default_networks() -> Vec<NetworkManifest> {
     ]
 }
 
-/// Default Caddyfile content
-const DEFAULT_CADDYFILE: &str = r#"# hostctl managed Caddyfile
-# DO NOT EDIT DIRECTLY - changes will be overwritten
-# Edit manifests in @statics/, @web-services/ and run 'hostctl sync'
+/// Base Caddyfile template per SPEC-04 section 1.
+const BASE_CADDYFILE_HEADER: &str = "# hostctl base Caddyfile\n# This file is managed by hostctl - do not edit directly\n\n{\n    email {$ACME_EMAIL}\n    admin localhost:2019\n";
+const CADDY_STAGING_DIRECTIVE: &str =
+    "    acme_ca https://acme-staging-v02.api.letsencrypt.org/directory\n";
+const BASE_CADDYFILE_FOOTER: &str = "}\n\nimport /etc/caddy/generated/*.caddy\n";
 
-{
-    admin 127.0.0.1:2019
-    acme_email {{ACME_EMAIL}}
-    {{#if ACME_STAGING}}
-    acme_ca https://acme-staging-v02.api.letsencrypt.org/directory
-    {{/if}}
+fn render_base_caddyfile(config: &HostConfig) -> String {
+    let mut content = String::from(BASE_CADDYFILE_HEADER);
+    if config.acme_staging {
+        content.push_str(CADDY_STAGING_DIRECTIVE);
+    }
+    content.push_str(BASE_CADDYFILE_FOOTER);
+    content
 }
-
-import @config/generated/*.caddy
-"#;
-
-/// Base Caddyfile template with placeholders
-const BASE_CADDYFILE_TEMPLATE: &str = r#"# hostctl base Caddyfile
-# This file is managed by hostctl - do not edit directly
-
-{
-    admin 127.0.0.1:2019
-    acme_email {{ACME_EMAIL}}
-    {{#if ACME_STAGING}}
-    acme_ca https://acme-staging-v02.api.letsencrypt.org/directory
-    {{/if}}
-}
-
-# Import generated routes
-import @config/generated/routes.caddy
-"#;
 
 /// Initialize hostctl directory structure
 fn init_cmd(args: InitArgs, global: crate::cli::GlobalFlags) -> Result<()> {
@@ -149,11 +132,12 @@ fn init_cmd(args: InitArgs, global: crate::cli::GlobalFlags) -> Result<()> {
     // Create default networks
     create_default_networks(&root)?;
 
-    // Create base Caddyfile
-    create_base_caddyfile(&root)?;
-
-    // Create default host.json
+    // Create default host.json first so the base Caddyfile reflects ACME
+    // staging configuration (SPEC-04.R1).
     let config = ensure_host_config(&root, args.email)?;
+
+    // Create base Caddyfile
+    create_base_caddyfile(&root, &config)?;
 
     if !global.json {
         println!("✓ Created directory structure");
@@ -223,23 +207,11 @@ fn create_default_networks(root: &Path) -> Result<()> {
 }
 
 /// Create base Caddyfile
-fn create_base_caddyfile(root: &Path) -> Result<()> {
+fn create_base_caddyfile(root: &Path, config: &HostConfig) -> Result<()> {
     let caddyfile_path = root.join("@config/Caddyfile");
 
     if !caddyfile_path.exists() || global::should_force() {
-        // Use template with actual values from default config
-        let config = HostConfig::default();
-        let content = BASE_CADDYFILE_TEMPLATE
-            .replace("{{ACME_EMAIL}}", &config.acme_email)
-            .replace(
-                "{{#if ACME_STAGING}}",
-                if config.acme_staging { "" } else { "# " },
-            )
-            .replace(
-                "{{/if}}",
-                if config.acme_staging { "" } else { "# " },
-            );
-
+        let content = render_base_caddyfile(config);
         write_atomic(&caddyfile_path, content.as_bytes())?;
     }
 
@@ -728,5 +700,23 @@ mod tests {
 
         let database = networks.iter().find(|n| n.name == "database").unwrap();
         assert!(database.internal);
+    }
+
+    #[test]
+    fn test_base_caddyfile_matches_spec04() {
+        let config = HostConfig::default();
+        let default = render_base_caddyfile(&config);
+        assert!(default.contains("email {$ACME_EMAIL}"));
+        assert!(default.contains("admin localhost:2019"));
+        assert!(default.contains("import /etc/caddy/generated/*.caddy"));
+        assert!(!default.contains("acme_ca"));
+        assert!(!default.contains("@config/generated"));
+
+        let mut staging = config;
+        staging.acme_staging = true;
+        let staged = render_base_caddyfile(&staging);
+        assert!(staged.contains(
+            "acme_ca https://acme-staging-v02.api.letsencrypt.org/directory"
+        ));
     }
 }

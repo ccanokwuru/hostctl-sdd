@@ -224,7 +224,21 @@ fn resolve_current_release(app_dir: &Path) -> Result<Option<String>> {
     };
 
     if !metadata.file_type().is_symlink() {
-        return Ok(None);
+        // Unprivileged Windows development fallback: `core::fs::atomic_symlink`
+        // copies the release directory and records the active id in a marker.
+        let marker = app_dir.join(".hostctl-current");
+        return match fs::read_to_string(marker) {
+            Ok(value) => {
+                let id = value.trim();
+                if id.is_empty() {
+                    Ok(None)
+                } else {
+                    Ok(Some(id.to_string()))
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(_) => Ok(None),
+        };
     }
 
     let target = fs::read_link(&link_path).map_err(|e| {

@@ -58,6 +58,11 @@ hex = "0.4"
 # Phase 2: Quadlet content hashing (SPEC-03.R1)
 sha2 = "0.10"
 
+# Phase 3: Static release archives (tar.gz/tar/zip extraction with slip checks)
+flate2 = "1.0"
+tar = "0.4"
+zip = { version = "2.2", default-features = false, features = ["deflate"] }
+
 # Phase 5+ (commented for Phase 0)
 # axum = { version = "0.7", features = ["ws", "json", "form", "multipart"] }
 # askama = "0.12"
