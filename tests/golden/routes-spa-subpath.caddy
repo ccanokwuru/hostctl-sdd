@@ -1,0 +1,14 @@
+app.example.com {
+    root * /srv/sites/app/current
+    encode zstd gzip
+    header {
+        X-Frame-Options "SAMEORIGIN"
+    }
+    handle /api/* {
+        reverse_proxy api:3000
+    }
+    handle {
+        try_files {path} /index.html
+        file_server
+    }
+}

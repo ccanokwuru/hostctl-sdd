@@ -1,0 +1,15 @@
+api.example.com, api.example.org {
+    header {
+        X-Content-Type-Options "nosniff"
+    }
+    reverse_proxy api-svc:8080
+}
+
+example.com, example.org {
+    root * /srv/sites/landing/current
+    encode zstd gzip
+    header {
+        X-Frame-Options "SAMEORIGIN"
+    }
+    file_server
+}

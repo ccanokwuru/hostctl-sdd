@@ -5,10 +5,12 @@
 
 pub mod cli;
 pub mod core;
+pub mod deploy;
 pub mod discovery;
 pub mod manifest;
 pub mod networking;
 pub mod quadlet;
 pub mod reconcile;
 pub mod registry;
+pub mod routing;
 pub mod runtime;
