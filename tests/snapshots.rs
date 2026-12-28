@@ -1,7 +1,12 @@
 //! Golden-file snapshot tests for deterministic Caddy route generation
 //! (Phase 3 Verification Gate, SPEC-04, ADR-005).
 
+use std::path::Path;
+
 use hostctl::core::config::HostConfig;
+use hostctl::database::quadlet::{render_database_container, render_network_container};
+use hostctl::database::timer::{render_backup_service, render_backup_timer};
+use hostctl::database::{mariadb, postgres};
 use hostctl::manifest::{StaticAppManifest, WebServiceManifest};
 use hostctl::routing::RoutingGenerator;
 
@@ -141,6 +146,41 @@ fn golden_public_ui_admin_block() {
 #[test]
 fn empty_manifest_set_produces_empty_routes() {
     assert_eq!(compile(vec![], vec![]), "");
+}
+
+#[test]
+fn golden_database_quadlets_are_deterministic_and_internal_only() {
+    let root = Path::new("/opt/host");
+    let pg_unit = render_database_container(&postgres::default_manifest(), root).unwrap();
+    assert_eq!(pg_unit, include_str!("golden/db-postgres.container"));
+    assert!(!pg_unit.contains("PublishPort"));
+    assert!(!pg_unit.contains("public-web"));
+    assert_eq!(
+        pg_unit,
+        render_database_container(&postgres::default_manifest(), root).unwrap()
+    );
+
+    let maria_unit = render_database_container(&mariadb::default_manifest(), root).unwrap();
+    assert_eq!(maria_unit, include_str!("golden/db-mariadb.container"));
+    assert!(!maria_unit.contains("PublishPort"));
+    assert!(!maria_unit.contains("public-web"));
+    assert!(maria_unit.contains("Volume=/opt/host/@data/mariadb:/var/lib/mysql:Z"));
+}
+
+#[test]
+fn golden_database_network_and_backup_timer_units() {
+    let network = render_network_container("database", "bridge", true, &HostConfig::default());
+    assert_eq!(network, include_str!("golden/db-network-database.network"));
+    assert!(network.contains("Internal=true"));
+
+    let manifest = postgres::default_manifest();
+    let timer = render_backup_timer(&manifest).unwrap();
+    assert_eq!(timer, include_str!("golden/db-backup-postgres.timer"));
+    let service = render_backup_service(&manifest, "/usr/local/bin/hostctl");
+    assert_eq!(
+        service,
+        include_str!("golden/db-backup-postgres.service")
+    );
 }
 
 #[test]

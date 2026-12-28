@@ -1,0 +1,10 @@
+# Managed by hostctl - DO NOT EDIT
+# hostctl-sha256: 92913f2d5cdd8cbba8d79b5e15a0480071add8731fe2352c534d66b66e7c7a18
+
+[Unit]
+Description=hostctl managed network database
+
+[Network]
+NetworkName=database
+Driver=bridge
+Internal=true

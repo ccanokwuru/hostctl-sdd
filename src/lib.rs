@@ -5,6 +5,7 @@
 
 pub mod cli;
 pub mod core;
+pub mod database;
 pub mod deploy;
 pub mod discovery;
 pub mod manifest;

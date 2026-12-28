@@ -1,0 +1,13 @@
+# Managed by hostctl - DO NOT EDIT
+# hostctl-sha256: b24b24162ce0ce821a5af2d47196e480a9f6463ca4c3fe17a6a36bc194d97a88
+
+[Unit]
+Description=hostctl scheduled database backups (postgres)
+
+[Timer]
+OnCalendar=*-*-* 02:00:00
+Persistent=true
+Unit=hostctl-db-backup-postgres.service
+
+[Install]
+WantedBy=timers.target

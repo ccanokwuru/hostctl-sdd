@@ -201,14 +201,28 @@ pub fn render_service_service_unit(
 }
 
 /// Render a database engine service unit as native systemd service.
+///
+/// Database engines are internal-only (CONST-12): the generated command never
+/// publishes `-p 5432`/`-p 3306` to the host. Structured database manifests are
+/// rendered through `crate::database::quadlet` instead.
 pub fn render_database_service_unit(
     engine: DatabaseEngine,
     image: &str,
-    internal_port: u16,
+    _internal_port: u16,
     network: &str,
     root: &std::path::Path,
 ) -> String {
     let engine_str = engine.as_str();
+    let env_file = format!(
+        "{}/@infrastructure/databases/{}/deployment.env",
+        root.display(),
+        engine_str
+    );
+    let data_dir = format!("{}/@data/{}", root.display(), engine_str);
+    let data_mount = match engine {
+        DatabaseEngine::Postgres => "/var/lib/postgresql/data",
+        DatabaseEngine::MariaDB => "/var/lib/mysql",
+    };
     let mut lines: Vec<String> = Vec::new();
     lines.push("[Unit]".to_string());
     lines.push(format!("Description=hostctl database engine {engine_str}"));
@@ -222,7 +236,8 @@ pub fn render_database_service_unit(
         "ExecStart=podman run --name hostctl-db-{engine_str} \\
     --network hostctl-net-{network}.network \\
     --network-alias {engine_str} \\
-    -p {internal_port}:{internal_port} \\
+    --env-file {env_file} \\
+    -v {data_dir}:{data_mount}:Z \\
     {image}",
     ));
     lines.push("Restart=always".to_string());
@@ -384,6 +399,20 @@ mod tests {
         assert!(unit.contains("Wants=hostctl-net-database.service"));
         assert!(unit.contains("After=hostctl-net-database.service"));
         assert!(unit.contains("ExecStart=podman run --name hostctl-db-postgres"));
-        assert!(unit.contains("-p 5432:5432"));
+        // CONST-12: database engines must never publish host ports.
+        assert!(!unit.contains("-p 5432"));
+        assert!(!unit.contains("-p 3306"));
+        assert!(unit.contains("--env-file /opt/host/@infrastructure/databases/postgres/deployment.env"));
+        assert!(unit.contains("-v /opt/host/@data/postgres:/var/lib/postgresql/data:Z"));
+
+        let mariadb = render_database_service_unit(
+            DatabaseEngine::MariaDB,
+            "docker.io/library/mariadb:11.4",
+            3306,
+            "database",
+            std::path::Path::new("/opt/host"),
+        );
+        assert!(mariadb.contains("-v /opt/host/@data/mariadb:/var/lib/mysql:Z"));
+        assert!(!mariadb.contains("-p 3306"));
     }
 }

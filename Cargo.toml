@@ -58,6 +58,9 @@ hex = "0.4"
 # Phase 2: Quadlet content hashing (SPEC-03.R1)
 sha2 = "0.10"
 
+# Phase 4: Cryptographically secure database credential generation (SPEC-06.R6)
+getrandom = "0.2"
+
 # Phase 3: Static release archives (tar.gz/tar/zip extraction with slip checks)
 flate2 = "1.0"
 tar = "0.4"
