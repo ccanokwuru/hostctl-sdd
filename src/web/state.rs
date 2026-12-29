@@ -9,6 +9,7 @@ use tokio::sync::watch;
 
 use crate::core::config::{load_host_config, HostConfig};
 use crate::core::errors::Result;
+use crate::runtime::{ContainerRuntimeCli, SystemdUserCli};
 use crate::security::session::load_or_create_session_key;
 use crate::security::LoginRateLimiter;
 
@@ -28,6 +29,11 @@ pub struct Inner {
     pub active_mutations: AtomicUsize,
     pub rate_limiter: LoginRateLimiter,
     shutdown_tx: watch::Sender<bool>,
+    /// Optional injected service runtime/systemd adapters (used by tests to
+    /// exercise service deploys without a real OCI runtime or systemd).
+    pub service_runtime_override: Option<Box<dyn ContainerRuntimeCli>>,
+    pub service_systemd_override: Option<Box<dyn SystemdUserCli>>,
+    pub systemd_user_dir_override: Option<PathBuf>,
 }
 
 /// Current Unix time in milliseconds.
@@ -54,8 +60,28 @@ impl AppState {
                 active_mutations: AtomicUsize::new(0),
                 rate_limiter: LoginRateLimiter::new(),
                 shutdown_tx,
+                service_runtime_override: None,
+                service_systemd_override: None,
+                systemd_user_dir_override: None,
             }),
         })
+    }
+
+    /// Inject mock/in-memory service runtime + systemd adapters. Intended for
+    /// tests and local harnesses; production uses the configured OCI runtime
+    /// and `systemctl --user`.
+    pub fn with_service_cli(
+        mut self,
+        runtime: Box<dyn ContainerRuntimeCli>,
+        systemd: Box<dyn SystemdUserCli>,
+        systemd_user_dir: PathBuf,
+    ) -> Self {
+        if let Some(inner) = Arc::get_mut(&mut self.inner) {
+            inner.service_runtime_override = Some(runtime);
+            inner.service_systemd_override = Some(systemd);
+            inner.systemd_user_dir_override = Some(systemd_user_dir);
+        }
+        self
     }
 
     pub fn root(&self) -> &std::path::Path {

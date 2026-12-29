@@ -22,6 +22,8 @@ use hostctl::core::config::{
     AppConfig, AppType, HostConfig, StaticAppManifest, WwwRedirect, MANIFEST_SCHEMA_VERSION,
 };
 use hostctl::core::fs::write_atomic;
+use hostctl::core::lock::acquire_exclusive_lock;
+use hostctl::runtime::{MockContainerRuntimeCli, MockSystemdUserCli};
 use hostctl::security::auth::set_password;
 use hostctl::security::tokens::create_token as create_deploy_token;
 use hostctl::web::state::AppState;
@@ -182,6 +184,20 @@ fn zip_with(entries: &[(&str, &[u8])]) -> Vec<u8> {
     cursor.into_inner()
 }
 
+fn gzip_tar_with(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    let encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    let mut builder = tar::Builder::new(encoder);
+    for (name, data) in entries {
+        let mut header = tar::Header::new_gnu();
+        header.set_size(data.len() as u64);
+        header.set_mode(0o644);
+        header.set_cksum();
+        builder.append_data(&mut header, *name, *data).unwrap();
+    }
+    let encoder = builder.into_inner().unwrap();
+    encoder.finish().unwrap()
+}
+
 fn multipart_request(
     uri: &str,
     headers: &[(&str, &str)],
@@ -221,6 +237,92 @@ fn multipart_request(
         builder = builder.header(*k, *v);
     }
     builder.body(Body::from(body)).unwrap()
+}
+
+fn multipart_bundle_request(
+    uri: &str,
+    headers: &[(&str, &str)],
+    filename: &str,
+    data: &[u8],
+    fields: &[(&str, &str)],
+) -> Request<Body> {
+    let boundary = "----hostctlbundleboundary";
+    let mut body = Vec::new();
+    for (name, value) in fields {
+        body.extend_from_slice(
+            format!(
+                "--{}\r\nContent-Disposition: form-data; name=\"{}\"\r\n\r\n{}\r\n",
+                boundary, name, value
+            )
+            .as_bytes(),
+        );
+    }
+    body.extend_from_slice(
+        format!(
+            "--{}\r\nContent-Disposition: form-data; name=\"bundle\"; filename=\"{}\"\r\nContent-Type: application/gzip\r\n\r\n",
+            boundary, filename
+        )
+        .as_bytes(),
+    );
+    body.extend_from_slice(data);
+    body.extend_from_slice(format!("\r\n--{}--\r\n", boundary).as_bytes());
+
+    let mut builder = Request::builder()
+        .method("POST")
+        .uri(uri)
+        .header(
+            header::CONTENT_TYPE,
+            format!("multipart/form-data; boundary={}", boundary),
+        );
+    for (k, v) in headers {
+        builder = builder.header(*k, *v);
+    }
+    builder.body(Body::from(body)).unwrap()
+}
+
+fn json_request(uri: &str, headers: &[(&str, &str)], body: &str) -> Request<Body> {
+    let mut builder = Request::builder()
+        .method("POST")
+        .uri(uri)
+        .header(header::CONTENT_TYPE, "application/json");
+    for (k, v) in headers {
+        builder = builder.header(*k, *v);
+    }
+    builder.body(Body::from(body.to_string())).unwrap()
+}
+
+fn write_service_app(root: &std::path::Path, name: &str, image: &str) {
+    let manifest = serde_json::json!({
+        "schemaVersion": 1,
+        "name": name,
+        "type": "service",
+        "enabled": true,
+        "domains": ["api.example.com"],
+        "image": image,
+        "internalPort": 3000,
+        "protocol": "http",
+        "websocket": false,
+        "compression": true,
+        "headers": {},
+        "networks": [{ "name": "public-web", "alias": name }],
+        "health": {
+            "path": "/health",
+            "intervalSecs": 30,
+            "timeoutSecs": 5,
+            "startupTimeoutSecs": 90
+        },
+        "resources": { "memory": "192m", "cpus": 0.5 },
+        "publishHostPort": false,
+        "publishBind": "127.0.0.1",
+        "envFile": "deployment.env"
+    });
+    let dir = root.join("@web-services").join(name);
+    fs::create_dir_all(&dir).unwrap();
+    write_atomic(
+        &dir.join("app.json"),
+        &serde_json::to_vec_pretty(&manifest).unwrap(),
+    )
+    .unwrap();
 }
 
 #[tokio::test]
@@ -636,4 +738,172 @@ async fn api_sync_requires_session_and_returns_summary() {
     assert_eq!(resp.status(), StatusCode::OK);
     let body = body_string(resp).await;
     assert!(body.contains("\"routesStaged\":true"));
+}
+
+#[tokio::test]
+async fn scoped_api_token_for_other_app_is_403() {
+    let h = Harness::new();
+    write_static_app(&h.root, "site", "site.example.com");
+    let (_, token) = create_deploy_token(
+        &h.root,
+        "other-only",
+        vec!["app".into(), "api".into(), "app:other".into()],
+    )
+    .unwrap();
+    let resp = h
+        .send(multipart_bundle_request(
+            "/api/v1/deploy/site",
+            &[("authorization", &format!("Bearer {}", token))],
+            "site.zip",
+            &zip_with(&[("index.html", b"<h1>nope</h1>")]),
+            &[],
+        ))
+        .await;
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+    assert!(!h.root.join("@statics/site/current").exists());
+}
+
+#[tokio::test]
+async fn deploy_api_returns_409_when_host_lock_is_held() {
+    let h = Harness::new();
+    write_static_app(&h.root, "site", "site.example.com");
+    let (_, token) = create_deploy_token(&h.root, "ci", vec!["*".into()]).unwrap();
+
+    let guard = acquire_exclusive_lock(&h.root, 0).unwrap();
+    let resp = h
+        .send(multipart_bundle_request(
+            "/api/v1/deploy/site",
+            &[("authorization", &format!("Bearer {}", token))],
+            "site.zip",
+            &zip_with(&[("index.html", b"<h1>busy</h1>")]),
+            &[("release", "abc1234")],
+        ))
+        .await;
+    drop(guard);
+    assert_eq!(resp.status(), StatusCode::CONFLICT);
+    let body = body_string(resp).await;
+    assert!(body.contains("Lock contention") || body.contains("lock"));
+    assert!(!h.root.join("@statics/site/current").exists());
+}
+
+#[tokio::test]
+async fn multipart_bundle_release_deploy_and_rollback() {
+    let h = Harness::new();
+    write_static_app(&h.root, "site", "site.example.com");
+    let (_, token) = create_deploy_token(&h.root, "ci", vec!["*".into()]).unwrap();
+    let auth = format!("Bearer {}", token);
+
+    // SPEC-10 curl fields: `bundle=@...` and `release=<sha>`.
+    let resp = h
+        .send(multipart_bundle_request(
+            "/api/v1/deploy/site",
+            &[("authorization", &auth)],
+            "site.tar.gz",
+            &gzip_tar_with(&[("index.html", b"<h1>first</h1>")]),
+            &[("release", "8f3a1c2")],
+        ))
+        .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = body_string(resp).await;
+    assert!(body.contains("8f3a1c2"), "release id echoes hint: {}", body);
+    assert_eq!(
+        fs::read_to_string(h.root.join("@statics/site/current/index.html")).unwrap(),
+        "<h1>first</h1>"
+    );
+
+    let resp = h
+        .send(multipart_bundle_request(
+            "/api/v1/deploy/site",
+            &[("authorization", &auth)],
+            "site.tar.gz",
+            &gzip_tar_with(&[("index.html", b"<h1>second</h1>")]),
+            &[("release", "9b4d2e6")],
+        ))
+        .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(
+        fs::read_to_string(h.root.join("@statics/site/current/index.html")).unwrap(),
+        "<h1>second</h1>"
+    );
+
+    // Roll back through the session UI route with CSRF.
+    let cookie = h.login().await;
+    let html = body_string(h.send(get_request("/", &[("cookie", &cookie)])).await).await;
+    let csrf = extract_csrf(&html);
+    let resp = h
+        .send(form_request(
+            "POST",
+            "/apps/site/rollback",
+            &format!("_csrf={}", csrf),
+            &[("cookie", &cookie)],
+        ))
+        .await;
+    assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        fs::read_to_string(h.root.join("@statics/site/current/index.html")).unwrap(),
+        "<h1>first</h1>"
+    );
+
+    // Audit log records both token and session actions without token material.
+    let audit_log = fs::read_to_string(h.root.join("@runtime/audit.log")).unwrap();
+    assert!(audit_log.contains("\"action\":\"deploy\""));
+    assert!(audit_log.contains("\"outcome\":\"ok\""));
+    assert!(audit_log.contains("\"action\":\"app.rollback\""));
+    assert!(!audit_log.contains(&token));
+}
+
+#[tokio::test]
+async fn service_json_deploy_updates_manifest_unit_and_audits_without_secrets() {
+    let temp = TempDir::new().unwrap();
+    let root = temp.path().to_path_buf();
+    setup_root(&root);
+    set_password(&root, "admin", "correct-horse-battery").unwrap();
+    write_service_app(&root, "api", "ghcr.io/acme/project-api:production");
+    let systemd_dir = temp.path().join("systemd-user");
+
+    let config = HostConfig::default();
+    let state = AppState::new(root.clone(), &config)
+        .unwrap()
+        .with_service_cli(
+            Box::new(MockContainerRuntimeCli::new()),
+            Box::new(MockSystemdUserCli::new()),
+            systemd_dir.clone(),
+        );
+    let app = router(state);
+    let (_, token) = create_deploy_token(&root, "ci-api", vec!["*".into()]).unwrap();
+    let req = json_request(
+        "/api/v1/deploy/api",
+        &[("authorization", &format!("Bearer {}", token))],
+        r#"{"tag":"8f3a1c2"}"#,
+    );
+    let resp = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = body_string(resp).await;
+    assert!(body.contains("ghcr.io/acme/project-api:8f3a1c2"));
+    assert!(body.contains("\"healthy\":true"));
+
+    let manifest = fs::read_to_string(root.join("@web-services/api/app.json")).unwrap();
+    assert!(manifest.contains("ghcr.io/acme/project-api:8f3a1c2"));
+    let unit = fs::read_to_string(systemd_dir.join("hostctl-svc-api.service")).unwrap();
+    assert!(unit.contains("# Managed by hostctl - DO NOT EDIT"));
+    assert!(unit.contains("ghcr.io/acme/project-api:8f3a1c2"));
+    let history = fs::read_to_string(root.join("@web-services/api/releases.json")).unwrap();
+    assert!(history.contains("ghcr.io/acme/project-api:8f3a1c2"));
+    assert!(history.contains("\"status\": \"healthy\""));
+
+    let audit_log = fs::read_to_string(root.join("@runtime/audit.log")).unwrap();
+    assert!(audit_log.contains("\"action\":\"deploy\""));
+    assert!(audit_log.contains("\"actor\":\"token:ci-api\""));
+    assert!(audit_log.contains("\"outcome\":\"ok\""));
+    assert!(!audit_log.contains(&token), "audit log must never contain token");
+    assert!(!audit_log.contains("correct-horse-battery"));
+
+    // Invalid/traversal image tags are rejected before any deploy.
+    let req = json_request(
+        "/api/v1/deploy/api",
+        &[("authorization", &format!("Bearer {}", token))],
+        r#"{"tag":"../bad"}"#,
+    );
+    let resp = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
 }

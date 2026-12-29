@@ -1,4 +1,4 @@
-# Build artifacts
+# Rust
 /target/
 **/*.rs.bk
 Cargo.lock
@@ -13,6 +13,12 @@ Cargo.lock
 # OS
 .DS_Store
 Thumbs.db
+
+# Build artifacts
+*.exe
+*.dll
+*.so
+*.dylib
 
 # Test output
 test-results/
@@ -32,6 +38,8 @@ coverage/
 @units/
 bin/hostctl
 
-# Local config overrides
+# Local secrets/config overrides
 local.env
+.env
 .env.local
+!.env.example

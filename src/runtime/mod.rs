@@ -701,6 +701,11 @@ pub struct MockContainerRuntimeCli {
     pub image_pull_calls: std::sync::Mutex<Vec<String>>,
     pub container_remove_calls: std::sync::Mutex<Vec<String>>,
     pub exec_calls: std::sync::Mutex<Vec<(String, Vec<String>)>>,
+    /// When true, `image_pull` fails with an I/O error (deploy tests).
+    pub fail_image_pull: std::sync::Mutex<bool>,
+    /// Optional queued health results; when empty `container_health` returns
+    /// `Healthy`. Each call pops one result from the front (deploy tests).
+    pub health_results: std::sync::Mutex<std::collections::VecDeque<HealthStatus>>,
 }
 
 impl MockContainerRuntimeCli {
@@ -726,6 +731,18 @@ impl MockContainerRuntimeCli {
             "expected container runtime network rm for '{}', calls: {:?}",
             name, *calls
         );
+    }
+
+    /// Make subsequent `image_pull` calls fail.
+    pub fn set_fail_image_pull(&self, fail: bool) {
+        *self.fail_image_pull.lock().unwrap() = fail;
+    }
+
+    /// Queue health-check results returned by `container_health`.
+    pub fn push_health_results(&self, results: impl IntoIterator<Item = HealthStatus>) {
+        let mut queue = self.health_results.lock().unwrap();
+        queue.clear();
+        queue.extend(results);
     }
 }
 
@@ -775,6 +792,12 @@ impl ContainerRuntimeCli for MockContainerRuntimeCli {
     }
 
     async fn image_pull(&self, image: &str) -> Result<()> {
+        if *self.fail_image_pull.lock().unwrap() {
+            return Err(HostctlError::io_error(format!(
+                "simulated image pull failure for {}",
+                image
+            )));
+        }
         self.image_pull_calls
             .lock()
             .unwrap()
@@ -787,8 +810,17 @@ impl ContainerRuntimeCli for MockContainerRuntimeCli {
         Ok(self.containers.lock().unwrap().get(name).cloned())
     }
 
-    async fn container_health(&self, _name: &str, _cmd: &[String]) -> Result<HealthStatus> {
-        Ok(HealthStatus::Healthy)
+    async fn container_health(&self, _name: &str, cmd: &[String]) -> Result<HealthStatus> {
+        self.exec_calls
+            .lock()
+            .unwrap()
+            .push((_name.to_string(), cmd.to_vec()));
+        Ok(self
+            .health_results
+            .lock()
+            .unwrap()
+            .pop_front()
+            .unwrap_or(HealthStatus::Healthy))
     }
 
     async fn container_remove(&self, name: &str) -> Result<()> {
@@ -810,6 +842,8 @@ pub struct MockSystemdUserCli {
     pub restart_calls: std::sync::Mutex<Vec<String>>,
     pub disable_calls: std::sync::Mutex<Vec<String>>,
     pub daemon_reload_calls: std::sync::Mutex<usize>,
+    /// Number of upcoming `unit_restart` calls that should fail.
+    pub fail_next_restarts: std::sync::Mutex<usize>,
 }
 
 impl MockSystemdUserCli {
@@ -847,6 +881,11 @@ impl MockSystemdUserCli {
             unit
         );
     }
+
+    /// Make the next `count` `unit_restart` calls fail.
+    pub fn set_fail_next_restarts(&self, count: usize) {
+        *self.fail_next_restarts.lock().unwrap() = count;
+    }
 }
 
 #[async_trait::async_trait]
@@ -869,6 +908,21 @@ impl SystemdUserCli for MockSystemdUserCli {
     }
 
     async fn unit_restart(&self, unit: &str) -> Result<()> {
+        let fail = {
+            let mut remaining = self.fail_next_restarts.lock().unwrap();
+            if *remaining > 0 {
+                *remaining -= 1;
+                true
+            } else {
+                false
+            }
+        };
+        if fail {
+            return Err(HostctlError::io_error(format!(
+                "simulated systemctl restart failure for {}",
+                unit
+            )));
+        }
         self.restart_calls.lock().unwrap().push(unit.to_string());
         self.units.lock().unwrap().insert(unit.to_string(), true);
         Ok(())

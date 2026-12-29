@@ -14,7 +14,7 @@ use crate::manifest::validate_name;
 use crate::web::state::AppState;
 use crate::web::sync::sync_root;
 
-/// Maximum size for non-file multipart fields (`_csrf`, `tag`).
+/// Maximum size for non-file multipart fields (`_csrf`, `tag`/`release`).
 const MAX_FIELD_BYTES: usize = 8 * 1024;
 
 /// Parsed multipart upload retained for the duration of the deploy.
@@ -92,7 +92,8 @@ pub async fn receive_multipart(
             }
         };
         let name = field.name().unwrap_or("").to_string();
-        if name == "file" {
+        // SPEC-10 workflows send `bundle=@...`; the Web UI form sends `file`.
+        if name == "file" || name == "bundle" {
             if path.is_some() {
                 return Err(HostctlError::validation(
                     "Only one archive file may be uploaded per deploy".to_string(),
@@ -153,7 +154,7 @@ pub async fn receive_multipart(
             continue;
         }
 
-        // Small text fields: `_csrf`, `tag`.
+        // Small text fields: `_csrf`, `tag`/`release`.
         let bytes = field.bytes().await.map_err(|err| {
             HostctlError::validation(format!("Failed to read multipart field: {}", err))
         })?;
@@ -166,7 +167,8 @@ pub async fn receive_multipart(
         let value = String::from_utf8_lossy(&bytes).trim().to_string();
         match name.as_str() {
             "_csrf" => csrf = Some(value),
-            "tag" => {
+            // SPEC-10 workflows send `release=<sha>`; UI form sends `tag`.
+            "tag" | "release" => {
                 if !value.is_empty() {
                     tag = Some(value);
                 }

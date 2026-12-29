@@ -1,0 +1,13 @@
+# Keep the Docker build context small and exclude local secrets/runtime state.
+.git
+.gitignore
+.claudeignore
+target
+.env
+.env.*
+!.env.example
+@runtime
+@data
+@units
+tests
+local.env
