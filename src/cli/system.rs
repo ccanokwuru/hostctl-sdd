@@ -139,6 +139,9 @@ fn init_cmd(args: InitArgs, global: crate::cli::GlobalFlags) -> Result<()> {
     // Create base Caddyfile
     create_base_caddyfile(&root, &config)?;
 
+    // Install socket-activated Web UI systemd user units (SPEC-11).
+    let ui_units = crate::cli::ui::install_systemd_units(&root, &config)?;
+
     if !global.json {
         println!("✓ Created directory structure");
         println!("✓ Created default networks (public-web, database, internal)");
@@ -149,6 +152,9 @@ fn init_cmd(args: InitArgs, global: crate::cli::GlobalFlags) -> Result<()> {
         println!("  1. Review and edit {}", root.join("@config/host.json").display());
         println!("  2. Run 'hostctl doctor' to verify VPS prerequisites");
         println!("  3. Add apps with 'hostctl apps scan' or create manifests manually");
+        for unit in &ui_units {
+            println!("     Installed systemd unit: {}", unit.display());
+        }
     }
 
     Ok(())
@@ -642,21 +648,62 @@ fn check_ufw_rules() -> Result<(bool, Option<String>)> {
     }
 }
 
-/// Sync command (placeholder for Phase 2+)
-fn sync_cmd(_args: SyncArgs, global: crate::cli::GlobalFlags) -> Result<()> {
-    if global.dry_run {
-        if !global.json {
-            println!("DRY RUN: Would reconcile desired state with actual state");
+/// Sync command: reconcile desired manifests into registry, staged routes,
+/// Quadlet units and (when available) reload Caddy.
+fn sync_cmd(args: SyncArgs, global: crate::cli::GlobalFlags) -> Result<()> {
+    let dry_run = args.dry_run || global.dry_run;
+    if dry_run {
+        let root = crate::core::config::resolve_hostctl_root(global.root.as_deref())?;
+        let discovered = crate::discovery::DiscoveryManager::scan(&root)?;
+        if global.json {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "dryRun": true,
+                    "networks": discovered.networks.len(),
+                    "databases": discovered.databases.len(),
+                    "statics": discovered.statics.len(),
+                    "services": discovered.services.len(),
+                }))?
+            );
+        } else {
+            println!(
+                "DRY RUN: would reconcile {} network(s), {} database engine(s), {} static app(s), {} service(s)",
+                discovered.networks.len(),
+                discovered.databases.len(),
+                discovered.statics.len(),
+                discovered.services.len()
+            );
         }
+        return Ok(());
+    }
+
+    let ctx = HostContext::new(global.root.as_deref(), global.lock_timeout)?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| HostctlError::io_error(format!("Failed to start async runtime: {}", e)))?;
+    let summary = runtime.block_on(crate::web::sync::sync_root(&ctx.root, true))?;
+
+    if global.json {
+        println!("{}", serde_json::to_string_pretty(&summary)?);
     } else {
-        if !global.json {
-            println!("Reconciling state... (not yet implemented)");
+        println!(
+            "Synced: {} network(s), {} database engine(s), {} static app(s), {} service(s)",
+            summary.networks, summary.databases, summary.statics, summary.services
+        );
+        if summary.caddy_reloaded {
+            println!("Routes validated and Caddy reloaded.");
+        }
+        if let Some(err) = &summary.caddy_error {
+            eprintln!("Caddy reload failed: {}", err);
         }
     }
 
-    Err(HostctlError::Unsupported(
-        "Sync not yet implemented (Phase 2+)".to_string(),
-    ))
+    if let Some(err) = summary.caddy_error {
+        return Err(HostctlError::caddy_reload_failed(err));
+    }
+    Ok(())
 }
 
 #[cfg(test)]

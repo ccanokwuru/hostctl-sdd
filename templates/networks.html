@@ -1,0 +1,52 @@
+{% extends "base.html" %}
+{% block title %}Networks · hostctl{% endblock %}
+{% block content %}
+<h1>Networks</h1>
+{% if let Some(err) = error %}
+  <div class="alert error">{{ err }}</div>
+{% endif %}
+{% if let Some(msg) = flash %}
+  <div class="alert ok">{{ msg }}</div>
+{% endif %}
+<div class="panel">
+  <h2>Configured networks</h2>
+  {% if networks.is_empty() %}
+    <p class="muted">No network manifests found under <code>@networks/</code>.</p>
+  {% else %}
+    <table>
+      <thead><tr><th>Name</th><th>Driver</th><th>Internal</th><th>Enabled</th><th>Members</th><th></th></tr></thead>
+      <tbody>
+      {% for net in networks %}
+        <tr>
+          <td><code>{{ net.name }}</code>{% if net.default %} <span class="badge">default</span>{% endif %}</td>
+          <td>{{ net.driver }}</td>
+          <td>{% if net.internal %}yes{% else %}no{% endif %}</td>
+          <td>{% if net.enabled %}yes{% else %}no{% endif %}</td>
+          <td>{{ net.members }}</td>
+          <td>
+            <button class="danger" hx-delete="/networks/{{ net.name }}" hx-target="#networks-result" hx-swap="innerHTML">Remove</button>
+          </td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  {% endif %}
+  <div id="networks-result" class="small muted"></div>
+</div>
+<div class="panel">
+  <h2>Create network</h2>
+  <form method="post" action="/networks">
+    <input type="hidden" name="_csrf" value="{{ layout.csrf }}">
+    <div class="grid two">
+      <label>Name
+        <input type="text" name="name" placeholder="app-net" required>
+      </label>
+      <label>Driver
+        <input type="text" name="driver" value="bridge">
+      </label>
+    </div>
+    <label><input type="checkbox" name="internal" value="true" style="width:auto; display:inline;"> Internal (no external access)</label>
+    <button type="submit" class="primary">Create network</button>
+  </form>
+</div>
+{% endblock %}

@@ -1,0 +1,53 @@
+{% extends "base.html" %}
+{% block title %}Apps · hostctl{% endblock %}
+{% block content %}
+<div class="row" style="justify-content: space-between; margin-bottom: 0.8rem;">
+  <h1>Apps &amp; Statics</h1>
+  <a class="btn primary" href="/apps/new">New app</a>
+</div>
+{% if let Some(err) = error %}
+  <div class="alert error">{{ err }}</div>
+{% endif %}
+{% if let Some(msg) = flash %}
+  <div class="alert ok">{{ msg }}</div>
+{% endif %}
+<div class="panel">
+  <h2>Static apps</h2>
+  {% if statics.is_empty() %}
+    <p class="muted">No static apps found under <code>@statics/</code>.</p>
+  {% else %}
+    <table>
+      <thead><tr><th>Name</th><th>Enabled</th><th>Domains</th></tr></thead>
+      <tbody>
+      {% for app in statics %}
+        <tr>
+          <td><a href="/apps/{{ app.name }}">{{ app.name }}</a></td>
+          <td>{% if app.enabled %}<span class="badge ok">enabled</span>{% else %}<span class="badge">disabled</span>{% endif %}</td>
+          <td>{{ app.domains }}</td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  {% endif %}
+</div>
+<div class="panel">
+  <h2>Web services</h2>
+  {% if services.is_empty() %}
+    <p class="muted">No web services found under <code>@web-services/</code>.</p>
+  {% else %}
+    <table>
+      <thead><tr><th>Name</th><th>Enabled</th><th>Domains</th><th>Image</th></tr></thead>
+      <tbody>
+      {% for svc in services %}
+        <tr>
+          <td><a href="/apps/{{ svc.name }}">{{ svc.name }}</a></td>
+          <td>{% if svc.enabled %}<span class="badge ok">enabled</span>{% else %}<span class="badge">disabled</span>{% endif %}</td>
+          <td>{{ svc.domains }}</td>
+          <td><code>{{ svc.image }}</code></td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  {% endif %}
+</div>
+{% endblock %}

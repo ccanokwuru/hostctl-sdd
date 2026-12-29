@@ -66,17 +66,19 @@ flate2 = "1.0"
 tar = "0.4"
 zip = { version = "2.2", default-features = false, features = ["deflate"] }
 
-# Phase 5+ (commented for Phase 0)
-# axum = { version = "0.7", features = ["ws", "json", "form", "multipart"] }
-# askama = "0.12"
-# argon2 = "0.5"
-# hmac = "0.12"
-# jsonwebtoken = "9"
-# tower = "0.4"
-# tower-http = { version = "0.5", features = ["cors", "trace", "fs", "compression"] }
-# htmx = "0.1"  # embedded
-# alpinejs = "0.1"  # embedded
+# Phase 5: Socket-activated Web UI, auth & SSE (SPEC-08, SPEC-09)
+http = "1"
+axum = { version = "0.7", features = ["json", "form", "multipart", "http1", "tokio"] }
+askama = "0.12"
+argon2 = "0.5"
+hmac = "0.12"
+subtle = "2.6"
+base64 = "0.22"
+listenfd = "1.0"
+tokio-stream = { version = "0.1", features = ["sync"] }
 
 [dev-dependencies]
 tempfile = "3.9"
 serial_test = "3.1"
+tower = { version = "0.5", features = ["util"] }
+http-body-util = "0.1"
