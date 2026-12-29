@@ -13,6 +13,7 @@ use crate::core::fs::{
     atomic_symlink, ensure_dir, ensure_secret_dir, write_atomic, write_secret, DEFAULT_DIR_MODE,
     SECRET_DIR_MODE,
 };
+use crate::runtime::{Runtime, RuntimeKind};
 
 /// System management commands
 #[derive(Debug, Subcommand)]
@@ -181,10 +182,10 @@ fn create_directory_structure(root: &Path) -> Result<()> {
         ("@data/backups/mariadb", DEFAULT_DIR_MODE),
         // Runtime directories
         ("@runtime/locks", SECRET_DIR_MODE),
-        // Quadlet staging directories
-        ("@quadlet/networks", DEFAULT_DIR_MODE),
-        ("@quadlet/volumes", DEFAULT_DIR_MODE),
-        ("@quadlet/services", DEFAULT_DIR_MODE),
+        // Native systemd unit staging directories
+        ("@units/networks", DEFAULT_DIR_MODE),
+        ("@units/volumes", DEFAULT_DIR_MODE),
+        ("@units/services", DEFAULT_DIR_MODE),
         // Bin directory
         ("bin", DEFAULT_DIR_MODE),
     ];
@@ -241,17 +242,20 @@ mod global {
 /// Run VPS prerequisite checks
 fn doctor_cmd(args: DoctorArgs, global: crate::cli::GlobalFlags) -> Result<()> {
     let mut checks = Vec::new();
+    let root = crate::core::config::resolve_hostctl_root(global.root.as_deref())?;
+    let config = crate::core::config::load_host_config(&root).unwrap_or_default();
+    let runtime = config.runtime.resolve();
 
-    // 1. Podman version >= 4.9
+    // 1. Configured OCI runtime available and supported version
     checks.push(CheckResult::new(
-        "Podman version >= 4.9",
-        check_podman_version(),
+        &format!("OCI runtime ({}) available", runtime.binary()),
+        check_runtime_version(&runtime),
     ));
 
-    // 2. Quadlet support
+    // 2. systemd --user unit management (all runtimes)
     checks.push(CheckResult::new(
-        "Quadlet support",
-        check_quadlet_support(),
+        "systemd --user units available",
+        check_systemd_user(),
     ));
 
     // 3. Systemd linger for deploy user
@@ -356,72 +360,83 @@ impl CheckResult {
     }
 }
 
-/// Check Podman version
-fn check_podman_version() -> Result<(bool, Option<String>)> {
-    let output = std::process::Command::new("podman")
-        .args(["version", "--format", "json"])
+/// Check that the configured OCI runtime binary is available and recent enough.
+fn check_runtime_version(runtime: &Runtime) -> Result<(bool, Option<String>)> {
+    let output = std::process::Command::new(runtime.binary())
+        .arg("--version")
         .output();
 
     match output {
         Ok(out) if out.status.success() => {
-            let version_info: serde_json::Value = serde_json::from_slice(&out.stdout)?;
-            // Extract version from JSON
-            if let Some(client) = version_info.get("Client") {
-                if let Some(version) = client.get("Version").and_then(|v| v.as_str()) {
-                    // Parse version (e.g., "4.9.0")
-                    let parts: Vec<u32> = version
-                        .split('.')
-                        .filter_map(|s| s.parse().ok())
-                        .collect();
-                    if parts.len() >= 2 {
-                        let major = parts[0];
-                        let minor = parts[1];
-                        let passed = major > 4 || (major == 4 && minor >= 9);
-                        return Ok((
-                            passed,
-                            Some(format!("Found Podman {}.{}", major, minor)),
-                        ));
-                    }
-                }
-            }
-            Ok((false, Some("Could not parse Podman version".to_string())))
+            let text = String::from_utf8_lossy(&out.stdout);
+            let first_line = text.lines().next().unwrap_or("").trim().to_string();
+            let version = first_line.split_whitespace().find(|token| {
+                token
+                    .chars()
+                    .next()
+                    .map(|c| c.is_ascii_digit())
+                    .unwrap_or(false)
+                    && token.contains('.')
+            });
+            let Some(version) = version else {
+                return Ok((
+                    false,
+                    Some(format!(
+                        "Could not parse {} version from: {}",
+                        runtime.kind.as_str(),
+                        first_line
+                    )),
+                ));
+            };
+            let mut nums = version
+                .split(|c: char| !c.is_ascii_digit())
+                .filter_map(|s| s.parse::<u32>().ok());
+            let major = nums.next().unwrap_or(0);
+            let minor = nums.next().unwrap_or(0);
+            let (min_major, min_minor) = match runtime.kind {
+                RuntimeKind::Podman => (4, 9),
+                RuntimeKind::Docker => (20, 10),
+            };
+            let passed = major > min_major || (major == min_major && minor >= min_minor);
+            Ok((
+                passed,
+                Some(format!(
+                    "{}{} (requires {}.{} or newer)",
+                    first_line,
+                    if passed { "" } else { " - too old" },
+                    min_major,
+                    min_minor
+                )),
+            ))
         }
         Ok(out) => Ok((
             false,
             Some(format!(
-                "Podman command failed: {}",
+                "{} command failed: {}",
+                runtime.binary(),
                 String::from_utf8_lossy(&out.stderr)
             )),
         )),
-        Err(_) => Ok((false, Some("Podman not found in PATH".to_string()))),
+        Err(_) => Ok((
+            false,
+            Some(format!("{} not found in PATH", runtime.binary())),
+        )),
     }
 }
 
-/// Check Quadlet support
-fn check_quadlet_support() -> Result<(bool, Option<String>)> {
-    // Check if systemd --user works and quadlet generator exists
+/// Check that `systemctl --user` can manage native systemd user units.
+fn check_systemd_user() -> Result<(bool, Option<String>)> {
     let output = std::process::Command::new("systemctl")
         .args(["--user", "list-unit-files", "--no-pager"])
         .output();
 
     match output {
-        Ok(out) if out.status.success() => {
-            // Check if podman quadlet generator exists
-            let gen_output = std::process::Command::new("systemd-analyze")
-                .args(["unit-file", "podman"])
-                .output();
-
-            let has_generator = gen_output.map(|o| o.status.success()).unwrap_or(false);
-
-            Ok((
-                has_generator,
-                Some(if has_generator {
-                    "systemd --user works, quadlet generator found".to_string()
-                } else {
-                    "systemd --user works, but quadlet generator not found".to_string()
-                }),
-            ))
-        }
+        Ok(out) if out.status.success() => Ok((
+            true,
+            Some(
+                "systemd --user works; units installed in ~/.config/systemd/user/".to_string(),
+            ),
+        )),
         Ok(out) => Ok((
             false,
             Some(format!(
@@ -649,7 +664,7 @@ fn check_ufw_rules() -> Result<(bool, Option<String>)> {
 }
 
 /// Sync command: reconcile desired manifests into registry, staged routes,
-/// Quadlet units and (when available) reload Caddy.
+/// native runtime systemd units and (when available) reload Caddy.
 fn sync_cmd(args: SyncArgs, global: crate::cli::GlobalFlags) -> Result<()> {
     let dry_run = args.dry_run || global.dry_run;
     if dry_run {
@@ -727,7 +742,7 @@ mod tests {
         assert!(root.join("@config/auth").is_dir());
         assert!(root.join("@data/caddy").is_dir());
         assert!(root.join("@runtime/locks").is_dir());
-        assert!(root.join("@quadlet/networks").is_dir());
+        assert!(root.join("@units/networks").is_dir());
         assert!(root.join("bin").is_dir());
     }
 

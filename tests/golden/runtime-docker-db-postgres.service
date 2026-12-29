@@ -1,0 +1,19 @@
+# Managed by hostctl - DO NOT EDIT
+# hostctl-sha256: 97066dc643c82692d907ad1ba0aa520ab36501d189e4cad1bfc2cf5cbc73cbf6
+
+[Unit]
+Description=hostctl database engine postgres
+Wants=hostctl-net-database.service
+After=hostctl-net-database.service
+
+[Service]
+Environment=DOCKER_HOST=unix://%t/docker.sock
+ExecStartPre=docker pull docker.io/library/postgres:17-alpine
+ExecStart=docker run --name hostctl-db-postgres --network hostctl-net-database --network-alias postgres --env-file /opt/host/@infrastructure/databases/postgres/deployment.env -v /opt/host/@data/postgres:/var/lib/postgresql/data:Z --memory 256m --cpus 0.4 docker.io/library/postgres:17-alpine postgres -c shared_buffers=96MB -c max_connections=20 -c work_mem=2MB -c maintenance_work_mem=32MB -c effective_cache_size=256MB -c max_wal_size=512MB
+ExecStop=-docker stop --time 30 hostctl-db-postgres
+ExecStopPost=-docker rm -f hostctl-db-postgres
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target

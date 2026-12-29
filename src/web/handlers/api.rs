@@ -75,7 +75,8 @@ pub async fn status(State(state): State<AppState>, headers: HeaderMap) -> Respon
     let root = state.root().to_path_buf();
     let host = state.load_config().unwrap_or_default();
     let payload = tokio::task::spawn_blocking(move || {
-        let metrics = collect_metrics();
+        let runtime = host.runtime.resolve();
+        let metrics = collect_metrics(&runtime);
         let cards = crate::web::metrics::collect_health_cards(&root, &host);
         let networks: Vec<String> = crate::discovery::DiscoveryManager::scan(&root)
             .map(|d| d.networks.into_iter().map(|n| n.name).collect())

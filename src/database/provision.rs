@@ -474,7 +474,6 @@ mod tests {
         let root = temp.path().join("root");
         crate::core::config::save_host_config(&root, &HostConfig::default()).unwrap();
         let dirs = DatabaseDirs {
-            quadlet_dir: temp.path().join("quadlet"),
             systemd_user_dir: temp.path().join("systemd-user"),
         };
         let runtime = MockDatabaseRuntime::new();
@@ -566,7 +565,6 @@ mod tests {
         let root = temp.path().join("root");
         crate::core::config::save_host_config(&root, &HostConfig::default()).unwrap();
         let dirs = DatabaseDirs {
-            quadlet_dir: temp.path().join("quadlet"),
             systemd_user_dir: temp.path().join("systemd-user"),
         };
         let runtime = MockDatabaseRuntime::new();

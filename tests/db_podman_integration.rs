@@ -33,6 +33,7 @@ use hostctl::database::provision::{
     create_app_database, drop_app_database, ProvisionOptions,
 };
 use hostctl::database::runtime::{DatabaseRuntime, RealDatabaseRuntime};
+use hostctl::runtime::Runtime;
 use hostctl::database::{
     engine_config_dir, save_engine_manifest, DatabaseEngine,
 };
@@ -169,7 +170,7 @@ fn postgres_install_create_backup_restore_and_data_integrity() {
         network: network.clone(),
     };
 
-    let runtime = RealDatabaseRuntime::new();
+    let runtime = RealDatabaseRuntime::new(Runtime::podman());
     runtime
         .pull_image(&manifest.image)
         .expect("pull postgres:17-alpine");

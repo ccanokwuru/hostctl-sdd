@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use crate::core::config::{load_host_config, resolve_hostctl_root, HostConfig};
 use crate::core::errors::{HostctlError, Result};
 use crate::core::lock::{acquire_exclusive_lock, acquire_shared_lock, LockGuard, LockType, DEFAULT_LOCK_TIMEOUT_SECS};
+use crate::runtime::Runtime;
 
 /// Shared context for hostctl operations
 pub struct HostContext {
@@ -144,24 +145,49 @@ impl HostContext {
         self.root.join("@runtime/locks/hostctl.lock")
     }
 
-    /// Get the quadlet directory
+    /// Resolve the configured OCI runtime backend.
+    pub fn runtime(&self) -> Runtime {
+        self.config.runtime.resolve()
+    }
+
+    /// Get the generated systemd units staging directory.
+    pub fn units_dir(&self) -> PathBuf {
+        self.root.join("@units")
+    }
+
+    /// Get the network units directory.
+    pub fn units_networks_dir(&self) -> PathBuf {
+        self.root.join("@units/networks")
+    }
+
+    /// Get the volume units directory.
+    pub fn units_volumes_dir(&self) -> PathBuf {
+        self.root.join("@units/volumes")
+    }
+
+    /// Get the service units directory.
+    pub fn units_services_dir(&self) -> PathBuf {
+        self.root.join("@units/services")
+    }
+
+    /// Backwards-compatible alias for [`HostContext::units_dir`].
     pub fn quadlet_dir(&self) -> PathBuf {
-        self.root.join("@quadlet")
+        self.units_dir()
     }
 
-    /// Get the quadlet networks directory
+    /// Backwards-compatible alias for [`HostContext::units_networks_dir`].
     pub fn quadlet_networks_dir(&self) -> PathBuf {
-        self.root.join("@quadlet/networks")
+        self.units_networks_dir()
     }
 
-    /// Get the quadlet volumes directory
+    /// Backwards-compatible alias for [`HostContext::units_volumes_dir`].
     pub fn quadlet_volumes_dir(&self) -> PathBuf {
-        self.root.join("@quadlet/volumes")
+        self.units_volumes_dir()
     }
 
-    /// Get the quadlet services directory
+    /// Backwards-compatible alias for [`HostContext::units_services_dir`].
     pub fn quadlet_services_dir(&self) -> PathBuf {
-        self.root.join("@quadlet/services")
+        self.units_services_dir()
     }
 
     /// Get the bin directory

@@ -2,16 +2,16 @@
 
 ## 1. System Context
 
-`hostctl` acts as a lightweight, self-hosted PaaS control plane on a single Linux VPS. It bridges **CI/CD artifact producers** (e.g., GitHub Actions building a Turborepo monorepo) and **local runtime primitives** (Rootless Podman, systemd Quadlet, Caddy, PostgreSQL/MariaDB).
+`hostctl` acts as a lightweight, self-hosted PaaS control plane on a single Linux VPS. It bridges **CI/CD artifact producers** (e.g., GitHub Actions building a Turborepo monorepo) and **local runtime primitives** (a rootless OCI runtime — Podman by default or Docker — systemd user units, Caddy, PostgreSQL/MariaDB).
 
 ```mermaid
 flowchart LR
     Dev["Administrator<br/>(Browser / SSH)"] -->|HTTPS 443| Caddy["Caddy Edge Container<br/>(public-web network)"]
     Dev -->|SSH Tunnel / CLI| Hostctl["hostctl Binary<br/>(CLI + Socket-Activated Web UI)"]
-    CI["GitHub Actions / CI<br/>(Turborepo + pnpm deploy)"] -->|GHCR OCI Image| Podman["Rootless Podman<br/>(Quadlet + systemd --user)"]
+    CI["GitHub Actions / CI<br/>(Turborepo + pnpm deploy)"] -->|GHCR OCI Image| Runtime["Rootless OCI Runtime<br/>(Podman or Docker + systemd --user)"]
     CI -->|Bearer Deploy API / SSH| Hostctl
     Hostctl -->|Generates .caddy + reload| Caddy
-    Hostctl -->|Generates .network/.volume/.container| Podman
+    Hostctl -->|Generates native systemd units<br/>(runtime-agnostic)| Runtime
     Caddy -->|Static files ro| Statics["@statics/<app>/current"]
     Caddy -->|HTTP reverse_proxy| Svc["@web-services/*<br/>(api, auth, billing)"]
     Svc -->|Internal DB network| DB["@infrastructure/databases/<br/>(postgres or mariadb)"]
@@ -33,14 +33,14 @@ hostctl/
 │   ├── manifest/              # Serde models + validation rules matching schemas/*.schema.json
 │   ├── registry/              # Derived registry.json builder & release history tracker
 │   ├── networking/            # Named network manager & optional port allocator (ports.json)
-│   ├── quadlet/               # .network, .volume, .container renderer + diff engine
+│   ├── units/                 # Native systemd user unit renderer (runtime-agnostic) + diff engine
 │   ├── routing/               # Structured Caddy DSL compiler + caddy validate/reload adapter
 │   ├── database/              # Postgres 17 & MariaDB 11.4 lifecycle, roles/DBs, backup/restore
-│   ├── runtime/               # PodmanCli & SystemdUserCli traits + real/mock implementations
+│   ├── runtime/               # OCI runtime abstraction: RuntimeKind/Runtime, ContainerRuntimeCli, SystemdUserCli + Podman/Docker/mocks
 │   ├── deploy/                # Orchestrator: static tarball atomic symlink swap + OCI rollout + rollback
 │   ├── security/              # Argon2id passwords, HMAC/signed sessions, CSRF, scoped CI tokens, .env masking
 │   └── web/                   # Axum router, socket activation, idle shutdown, Askama/Maud SSR + HTMX + SSE
-└── tests/                     # Unit, golden-file snapshot, and Podman integration tests
+└── tests/                     # Unit, golden-file snapshot, and OCI runtime integration tests
 ```
 
 ---
@@ -127,11 +127,10 @@ Default root is `/opt/host` (owned by the rootless `deploy` user) or `$HOME/host
 │   └── locks/
 │       └── hostctl.lock             # Advisory flock file
 │
-├── @quadlet/                        # Generated staging mirror symlinked/installed to ~/.config/containers/systemd/
-│   ├── networks/
-│   ├── volumes/
-│   ├── services/
-│   └── caddy.container
+├── @units/                          # Generated systemd user unit staging mirror installed to ~/.config/systemd/user/
+│   ├── networks/                    # hostctl-net-<name>.service
+│   ├── volumes/                     # reserved for runtime volume units
+│   └── services/                    # hostctl-caddy.service, hostctl-svc-<name>.service, hostctl-db-<engine>.service
 │
 └── bin/
     └── hostctl                      # Compiled Rust binary
@@ -144,7 +143,7 @@ Default root is `/opt/host` (owned by the rootless `deploy` user) or `$HOME/host
 | Component | Target RAM | Enforced Limit (`MemoryMax` / Flags) | Notes |
 | :--- | :---: | :---: | :--- |
 | Linux OS + systemd + journald | ~240 MB | Journald capped at 100 MB disk | Base Ubuntu 24.04 minimal |
-| Rootless Podman + conmon overhead | ~55 MB | — | Minimal containers = minimal conmon |
+| Rootless OCI runtime + conmon overhead | ~55 MB | — | Podman (default) or rootless Docker; minimal containers = minimal conmon |
 | Caddy (`caddy:2-alpine`) | ~40 MB | `64M` container limit | Serves all `@statics` + TLS + reverse proxy |
 | Primary Web Service (e.g. Hono/Node) | ~160 MB | `192M` container limit (`--max-old-space-size=160`) | Single runtime container |
 | Optional Shared DB (Postgres 17 OR MariaDB) | ~160 MB | `256M` container limit (`shared_buffers=96MB`) | Only 1 DB engine enabled by default on 1 GB VPS |

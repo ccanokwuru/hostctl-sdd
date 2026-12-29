@@ -2,7 +2,6 @@
 
 use std::collections::HashMap;
 use std::fs;
-use std::process::Command;
 
 use axum::extract::{Form, FromRequest, Multipart, Path as AxumPath, Query, State};
 use axum::http::{header, StatusCode};
@@ -212,7 +211,8 @@ pub async fn dashboard(
     let root = state.root().to_path_buf();
     let host = load_host_config(&root).unwrap_or_default();
     let (metrics, cards) = tokio::task::spawn_blocking(move || {
-        let metrics = collect_metrics();
+        let runtime = host.runtime.resolve();
+        let metrics = collect_metrics(&runtime);
         let cards = collect_health_cards(&root, &host);
         (metrics, cards)
     })
@@ -230,10 +230,14 @@ pub async fn dashboard(
 }
 
 pub async fn metrics_partial(
-    State(_state): State<AppState>,
+    State(state): State<AppState>,
     Extension(session): Extension<Session>,
 ) -> Response {
-    let metrics = tokio::task::spawn_blocking(collect_metrics)
+    let runtime = state
+        .load_config()
+        .map(|host| host.runtime.resolve())
+        .unwrap_or_else(|_| crate::runtime::Runtime::podman());
+    let metrics = tokio::task::spawn_blocking(move || collect_metrics(&runtime))
         .await
         .unwrap_or_default();
     let template = MetricsPartialTemplate {
@@ -775,37 +779,17 @@ pub async fn app_action_post(
     let _guard = state.begin_mutation();
     let unit = format!("hostctl-svc-{}.service", name);
     let action_cmd = action.clone();
-    let output = tokio::task::spawn_blocking(move || {
-        Command::new("systemctl")
-            .args(["--user", &action_cmd, &unit])
-            .output()
+    let outcome = tokio::task::spawn_blocking(move || {
+        crate::runtime::systemctl_user_action(&action_cmd, &unit)
     })
     .await;
-    match output {
-        Ok(Ok(out)) if out.status.success() => {
+    match outcome {
+        Ok(Ok(())) => {
             audit_ui(state.root(), &session, &format!("app.{}", action), &name, "ok");
             redirect_flash(
                 &format!("/apps/{}", name),
                 &format!("Service {} requested", action),
             )
-        }
-        Ok(Ok(out)) => {
-            let detail = String::from_utf8_lossy(&out.stderr).trim().to_string();
-            let msg = if detail.is_empty() {
-                format!("systemctl {} failed", action)
-            } else {
-                format!("systemctl {} failed: {}", action, detail)
-            };
-            audit_ui(state.root(), &session, &format!("app.{}", action), &name, "failure");
-            render_detail(
-                &state,
-                &session,
-                &name,
-                Some(msg),
-                None,
-                StatusCode::BAD_GATEWAY,
-            )
-            .await
         }
         Ok(Err(err)) => {
             audit_ui(state.root(), &session, &format!("app.{}", action), &name, "failure");
@@ -813,7 +797,7 @@ pub async fn app_action_post(
                 &state,
                 &session,
                 &name,
-                Some(format!("Failed to invoke systemctl: {}", err)),
+                Some(err.to_string()),
                 None,
                 StatusCode::BAD_GATEWAY,
             )

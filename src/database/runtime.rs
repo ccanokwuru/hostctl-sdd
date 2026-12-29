@@ -1,8 +1,9 @@
 //! Subprocess adapter for database lifecycle operations.
 //!
-//! All external commands (`podman`, `systemctl --user`, backup hooks) are
-//! invoked with explicit argument arrays (CONST-10), never `sh -c`.
-//! Tests use [`MockDatabaseRuntime`] to avoid requiring Podman/systemd.
+//! All external commands (the configured OCI runtime CLI, `systemctl --user`,
+//! backup hooks) are invoked with explicit argument arrays (CONST-10), never
+//! `sh -c`. Tests use [`MockDatabaseRuntime`] to avoid requiring a container
+//! runtime or systemd.
 
 use std::collections::VecDeque;
 use std::fs::{self, File, OpenOptions};
@@ -17,8 +18,9 @@ use flate2::Compression;
 use uuid::Uuid;
 
 use crate::core::errors::{HostctlError, Result};
+use crate::runtime::{run_systemctl_user, Runtime};
 
-/// Output of a one-shot `podman exec` invocation.
+/// Output of a one-shot configured-runtime `exec` invocation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExecOutput {
     pub success: bool,
@@ -62,7 +64,7 @@ impl ExecOutput {
 
 /// Side-effecting operations needed by `hostctl db *` commands.
 pub trait DatabaseRuntime: Send + Sync {
-    /// Pull an engine/application image via Podman.
+    /// Pull an engine/application image via the configured OCI runtime.
     fn pull_image(&self, image: &str) -> Result<()>;
 
     /// Reload the user systemd manager after writing unit files.
@@ -74,83 +76,102 @@ pub trait DatabaseRuntime: Send + Sync {
     /// Enable and start a user unit (`systemctl --user enable --now <unit>`).
     fn enable_unit(&self, unit: &str) -> Result<()>;
 
-    /// Run `podman exec <container> <args...>` and capture stdout/stderr.
+    /// Run `<runtime> exec <container> <args...>` and capture stdout/stderr.
     fn exec_capture(&self, container: &str, args: &[String]) -> Result<ExecOutput>;
 
-    /// Stream `podman exec <container> <args...>` stdout through gzip into
+    /// Stream `<runtime> exec <container> <args...>` stdout through gzip into
     /// `output` (written atomically with mode 0600).
     fn dump_gzip(&self, container: &str, args: &[String], output: &Path) -> Result<()>;
 
-    /// Stream a gzip-compressed SQL file into `podman exec -i <container> <args...>` stdin.
+    /// Stream a gzip-compressed SQL file into `<runtime> exec -i <container> <args...>` stdin.
     fn restore_gzip(&self, container: &str, args: &[String], input: &Path) -> Result<()>;
 
     /// Invoke a configured external backup hook with `BACKUP_FILE=<backup>`.
     fn run_external_hook(&self, hook: &Path, backup_file: &Path) -> Result<()>;
 }
 
-/// Real implementation backed by `podman` and `systemctl --user`.
-#[derive(Debug, Default)]
-pub struct RealDatabaseRuntime;
+/// Real implementation backed by the configured OCI runtime and
+/// `systemctl --user`.
+#[derive(Debug, Clone)]
+pub struct RealDatabaseRuntime {
+    runtime: Runtime,
+}
 
 impl RealDatabaseRuntime {
-    pub fn new() -> Self {
-        Self
+    /// Build a runtime adapter for the configured OCI backend.
+    pub fn new(runtime: Runtime) -> Self {
+        Self { runtime }
+    }
+
+    /// Default Podman-backed adapter (for tests and backwards compatibility).
+    pub fn podman() -> Self {
+        Self::new(Runtime::podman())
+    }
+
+    /// The configured OCI runtime descriptor.
+    pub fn runtime(&self) -> &Runtime {
+        &self.runtime
     }
 }
 
-fn run_simple(program: &str, args: &[&str], context: &str) -> Result<()> {
-    let status = Command::new(program)
-        .args(args)
-        .status()
-        .map_err(|e| HostctlError::io_error(format!("Failed to run {}: {}", context, e)))?;
-    if !status.success() {
-        return Err(HostctlError::io_error(format!(
-            "{} failed (exit {})",
-            context, status
-        )));
+impl Default for RealDatabaseRuntime {
+    fn default() -> Self {
+        Self::podman()
     }
-    Ok(())
+}
+
+fn runtime_command(runtime: &Runtime) -> Command {
+    let mut cmd = Command::new(runtime.binary());
+    for (key, value) in crate::runtime::runtime_env_vars(runtime) {
+        cmd.env(key, value);
+    }
+    cmd
 }
 
 impl DatabaseRuntime for RealDatabaseRuntime {
     fn pull_image(&self, image: &str) -> Result<()> {
-        run_simple("podman", &["pull", image], "podman pull")
+        let mut cmd = runtime_command(&self.runtime);
+        let status = cmd.args(["pull", image]).status().map_err(|e| {
+            HostctlError::io_error(format!(
+                "Failed to run {} pull: {}",
+                self.runtime.binary(),
+                e
+            ))
+        })?;
+        if !status.success() {
+            return Err(HostctlError::io_error(format!(
+                "{} pull failed (exit {})",
+                self.runtime.binary(),
+                status
+            )));
+        }
+        Ok(())
     }
 
     fn daemon_reload(&self) -> Result<()> {
-        run_simple(
-            "systemctl",
-            &["--user", "daemon-reload"],
-            "systemctl --user daemon-reload",
-        )
+        run_systemctl_user(&["daemon-reload"])
     }
 
     fn start_unit(&self, unit: &str) -> Result<()> {
-        run_simple(
-            "systemctl",
-            &["--user", "start", unit],
-            "systemctl --user start",
-        )
+        run_systemctl_user(&["start", unit])
     }
 
     fn enable_unit(&self, unit: &str) -> Result<()> {
-        run_simple(
-            "systemctl",
-            &["--user", "enable", "--now", unit],
-            "systemctl --user enable --now",
-        )
+        run_systemctl_user(&["enable", "--now", unit])
     }
 
     fn exec_capture(&self, container: &str, args: &[String]) -> Result<ExecOutput> {
-        let output = Command::new("podman")
+        let output = runtime_command(&self.runtime)
             .arg("exec")
             .arg(container)
             .args(args)
             .output()
             .map_err(|e| {
                 HostctlError::io_error(format!(
-                    "Failed to run podman exec {}: {}",
-                    container, e
+                    "Failed to run {} exec {}: {}",
+                    self.runtime.binary(),
+                    container,
+                    e
                 ))
             })?;
         Ok(ExecOutput {
@@ -200,7 +221,7 @@ impl DatabaseRuntime for RealDatabaseRuntime {
             ))
         })?;
 
-        let mut child = match Command::new("podman")
+        let mut child = match runtime_command(&self.runtime)
             .arg("exec")
             .arg(container)
             .args(args)
@@ -212,8 +233,10 @@ impl DatabaseRuntime for RealDatabaseRuntime {
             Err(e) => {
                 let _ = fs::remove_file(&temp_path);
                 return Err(HostctlError::io_error(format!(
-                    "Failed to start podman exec {}: {}",
-                    container, e
+                    "Failed to start {} exec {}: {}",
+                    self.runtime.binary(),
+                    container,
+                    e
                 )));
             }
         };
@@ -244,9 +267,13 @@ impl DatabaseRuntime for RealDatabaseRuntime {
             Err(e) => Err(e),
         };
 
-        let status = child
-            .wait()
-            .map_err(|e| HostctlError::io_error(format!("Failed waiting for podman exec: {}", e)))?;
+        let status = child.wait().map_err(|e| {
+            HostctlError::io_error(format!(
+                "Failed waiting for {} exec: {}",
+                self.runtime.binary(),
+                e
+            ))
+        })?;
         let stderr = stderr_handle.join().unwrap_or_default();
 
         if let Err(e) = finish_result {
@@ -280,7 +307,7 @@ impl DatabaseRuntime for RealDatabaseRuntime {
         })?;
         let mut decoder = GzDecoder::new(std::io::BufReader::new(file));
 
-        let mut child = Command::new("podman")
+        let mut child = runtime_command(&self.runtime)
             .arg("exec")
             .arg("-i")
             .arg(container)
@@ -291,8 +318,10 @@ impl DatabaseRuntime for RealDatabaseRuntime {
             .spawn()
             .map_err(|e| {
                 HostctlError::io_error(format!(
-                    "Failed to start podman exec -i {}: {}",
-                    container, e
+                    "Failed to start {} exec -i {}: {}",
+                    self.runtime.binary(),
+                    container,
+                    e
                 ))
             })?;
 

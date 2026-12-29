@@ -1,6 +1,6 @@
 # `hostctl` — Lightweight VPS Management for Resource-Constrained Servers
 
-**`hostctl`** is a single-binary Rust tool that gives you a CLI and web dashboard to manage applications on a minimal Linux VPS (1 vCPU · 1 GB RAM · 25 GB SSD). Think of it as a lightweight, self-hosted alternative to cloud PaaS platforms — built for bare metal VPS servers that can't afford Kubernetes or heavyweight containers.
+**`hostctl`** is a single-binary Rust tool that gives you a CLI and web dashboard to manage applications on a minimal Linux VPS (1 vCPU · 1 GB RAM · 25 GB SSD), with rootless Podman by default or rootless Docker. Think of it as a lightweight, self-hosted alternative to cloud PaaS platforms — built for bare metal VPS servers that can't afford Kubernetes or heavyweight containers.
 
 ---
 
@@ -10,7 +10,7 @@ Deploying and managing web applications on a $5/month VPS is surprisingly hard b
 
 1. **Traditional tools are too heavy**: Docker Compose + Traefik + Portainer + databases easily eat 500MB+ RAM.
 2. **No built-in multi-tenant security**: Apps can accidentally access each other's data.
-3. **Manual config drift**: Hand-editing Caddyfiles and `podman run` commands leads to inconsistency.
+3. **Manual config drift**: Hand-editing Caddyfiles and ad-hoc container runtime commands leads to inconsistency.
 4. **Zero idle memory**: Even when no one's using the admin UI, it still consumes precious RAM.
 
 **`hostctl` solves all of these** with a different philosophy:
@@ -34,10 +34,10 @@ Browser → SSH Tunnel → hostctl UI (spawned on-demand)
 Instead of imperative commands, you describe your stack in JSON:
 
 - `app.json` — Define an app (static site or container service)
-- `@networks/*.json` — Define Podman bridge networks  
+- `@networks/*.json` — Define OCI bridge networks (Podman or Docker)
 - `@infrastructure/databases/` — Optional PostgreSQL or MariaDB
 
-`hostctl` reconciles these manifests against reality: generates Quadlet files, configures Caddy, and keeps everything in sync.
+`hostctl` reconciles these manifests against reality: generates native systemd user units for the configured OCI runtime, configures Caddy, and keeps everything in sync.
 
 ### 3. Single Self-Contained Binary
 
@@ -58,9 +58,9 @@ Never hand-inject Caddy configuration. `hostctl` compiles a **bounded DSL** from
 
 → Safely generates `routes.caddy` → validated → atomically swapped → Caddy reloaded.
 
-### 5. Quadlet Owns Everything
+### 5. Runtime-Agnostic systemd Units
 
-Containers are managed via **systemd Quadlet** files (`.container`, `.network`, `.volume`), not ad-hoc `podman run`. This gives you:
+Containers are managed via **native systemd user units** that invoke the configured OCI runtime (`podman` by default, or rootless `docker` via `runtime.kind` in `@config/host.json`), not ad-hoc runtime commands. This gives you:
 
 - Proper restart policies
 - Resource limits (`MemoryMax`)
@@ -106,13 +106,13 @@ ssh -L 9090:127.0.0.1:9090 vps
 │   Socket-activated   │            │
 └──────────────────────┘            │
          │                            │
-         ├─ Quadlet → systemd --user  │→ Container Lifecycle
+         ├─ Runtime units → systemd  │→ Container Lifecycle
          ├─ Caddy config → reload    │
          └─ Registry derivation      │
                                       │
 ┌──────────────────────┐             │
-│  Rootless Podman   │◄─────────────┘
-│  (Quadlet managed) │
+│  OCI runtime       │◄─────────────┘
+│  (Podman or Docker)│
 └────────────────────┘
          │
          ├─ @statics/  → Caddy serves directly
@@ -133,16 +133,16 @@ This repository is the **Spec-Driven Development (SDD) Kit** — a complete blue
 | `specs/*.md` | 11 normative specifications (e.g., how reconciliation works) |
 | `schemas/*.schema.json` | JSON Schemas defining manifest contracts |
 | `phases/PHASE-X-*.md` | Ordered implementation roadmap |
-| `adr/ADR-001..ADR-006` | Architecture Decision Records explaining trade-offs |
+| `adr/ADR-001..ADR-007` | Architecture Decision Records explaining trade-offs |
 
-**Status**: Specifications complete. Ready for Phase 0 implementation (core binary).
+**Status**: Specifications complete. Phases 0–5 implemented; Phase 6 (CI/CD, hardening & release) remaining.
 
 ---
 
 ## Why Rust?
 
 - **No runtime overhead**: Single binary, no GC or JIT
-- **Memory safety**: Prevent accidental memory leaks in a 1 GB environment  
+- **Memory safety**: Prevent accidental memory leaks in a 1 GB environment
 - **Deterministic builds**: Reproducible, auditable binaries
 - **Async I/O**: Efficient for concurrent container management
 

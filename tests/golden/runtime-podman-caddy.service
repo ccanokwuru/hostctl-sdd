@@ -1,0 +1,18 @@
+# Managed by hostctl - DO NOT EDIT
+# hostctl-sha256: 6a9aebcf204afa1386539c2d42e05e97944e93def1e70e95c7220c18c9d50a32
+
+[Unit]
+Description=hostctl Caddy reverse proxy
+Wants=hostctl-net-public-web.service
+After=hostctl-net-public-web.service
+
+[Service]
+ExecStartPre=podman pull docker.io/library/caddy:2-alpine
+ExecStart=podman run --name hostctl-caddy --network hostctl-net-public-web --network-alias caddy -p 80:80 -p 443:443 -p 443:443/udp -e ACME_EMAIL=admin@example.com -v /opt/host/@statics:/srv/sites:ro,Z -v /opt/host/@config/Caddyfile:/etc/caddy/Caddyfile:ro,Z -v /opt/host/@config/generated:/etc/caddy/generated:ro,Z -v /opt/host/@data/caddy:/data:Z -v /opt/host/@data/caddy-config:/config:Z --memory 64m docker.io/library/caddy:2-alpine
+ExecStop=-podman stop --time 10 hostctl-caddy
+ExecStopPost=-podman rm -f hostctl-caddy
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target

@@ -29,7 +29,7 @@ coverage/
 # hostctl runtime (generated in production)
 @runtime/
 @data/
-@quadlet/
+@units/
 bin/hostctl
 
 # Local config overrides

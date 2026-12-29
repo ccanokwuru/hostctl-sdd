@@ -8,6 +8,7 @@ use serde::Serialize;
 use crate::core::config::HostConfig;
 use crate::database::{list_engine_manifests, DatabaseEngine};
 use crate::discovery::DiscoveryManager;
+use crate::runtime::{runtime_env_vars, systemd_unit_status, Runtime};
 
 /// Template-friendly metrics snapshot.
 #[derive(Debug, Clone, Default, Serialize)]
@@ -131,29 +132,29 @@ fn disk_usage() -> (String, String, u32) {
     )
 }
 
-fn container_counts() -> (u64, u64) {
-    let output = Command::new("podman")
-        .args(["ps", "--all", "--format", "json"])
-        .output();
+fn container_counts(runtime: &Runtime) -> (u64, u64) {
+    let mut cmd = Command::new(runtime.binary());
+    for (key, value) in runtime_env_vars(runtime) {
+        cmd.env(key, value);
+    }
+    let output = cmd.args(["ps", "--all", "--format", "json"]).output();
     let Ok(output) = output else {
         return (0, 0);
     };
     if !output.status.success() {
         return (0, 0);
     }
-    let Ok(value) = serde_json::from_slice::<serde_json::Value>(&output.stdout) else {
-        return (0, 0);
-    };
-    let Some(arr) = value.as_array() else {
-        return (0, 0);
-    };
-    let total = arr.len() as u64;
-    let running = arr
+    let entries: Vec<serde_json::Value> =
+        crate::runtime::parse_json_or_ndjson(&output.stdout);
+    let total = entries.len() as u64;
+    let running = entries
         .iter()
         .filter(|entry| {
             entry
                 .get("State")
-                .or_else(|| entry.get("State").or_else(|| entry.get("status")))
+                .or_else(|| entry.get("state"))
+                .or_else(|| entry.get("Status"))
+                .or_else(|| entry.get("status"))
                 .and_then(|s| s.as_str())
                 .map(|s| s.eq_ignore_ascii_case("running"))
                 .unwrap_or(false)
@@ -163,7 +164,7 @@ fn container_counts() -> (u64, u64) {
 }
 
 /// Collect host metrics (blocking; call from `spawn_blocking`).
-pub fn collect_metrics() -> MetricsView {
+pub fn collect_metrics(runtime: &Runtime) -> MetricsView {
     let mut view = MetricsView::default();
     if let Some((total, avail, swap_total, swap_free)) = read_meminfo() {
         view.ram_total_mb = total;
@@ -178,7 +179,7 @@ pub fn collect_metrics() -> MetricsView {
     view.disk_used_gb = disk_used;
     view.disk_total_gb = disk_total;
     view.disk_pct = disk_pct;
-    let (running, total) = container_counts();
+    let (running, total) = container_counts(runtime);
     view.containers_running = running;
     view.containers_total = total;
 
@@ -205,27 +206,6 @@ pub fn collect_metrics() -> MetricsView {
     view
 }
 
-fn systemd_active(unit: &str) -> String {
-    match Command::new("systemctl")
-        .args(["--user", "is-active", unit])
-        .output()
-    {
-        Ok(output) => {
-            let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
-            if text.is_empty() {
-                if output.status.success() {
-                    "active".to_string()
-                } else {
-                    "inactive".to_string()
-                }
-            } else {
-                text
-            }
-        }
-        Err(_) => "unknown".to_string(),
-    }
-}
-
 /// Collect dashboard service/database/Caddy health cards.
 pub fn collect_health_cards(
     root: &Path,
@@ -235,7 +215,7 @@ pub fn collect_health_cards(
     if let Ok(discovered) = DiscoveryManager::scan(root) {
         for svc in discovered.services {
             let unit = format!("hostctl-svc-{}.service", svc.base.name);
-            let status = systemd_active(&unit);
+            let status = systemd_unit_status(&unit);
             let detail = if svc.domains.is_empty() {
                 "(private)".to_string()
             } else {
@@ -253,7 +233,7 @@ pub fn collect_health_cards(
     if let Ok(manifests) = list_engine_manifests(root) {
         for manifest in manifests {
             let status = if manifest.base.enabled {
-                systemd_active(&format!("hostctl-db-{}.service", manifest.engine.as_str()))
+                systemd_unit_status(&format!("hostctl-db-{}.service", manifest.engine.as_str()))
             } else {
                 "disabled".to_string()
             };
@@ -265,7 +245,7 @@ pub fn collect_health_cards(
         }
     }
 
-    let caddy_status = systemd_active("hostctl-caddy.service");
+    let caddy_status = systemd_unit_status("hostctl-caddy.service");
     let caddy_detail = format!(
         "public UI: {}; listen {}",
         if host.ui.public_exposure.enabled {
