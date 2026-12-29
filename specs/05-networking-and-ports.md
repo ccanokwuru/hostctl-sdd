@@ -24,7 +24,7 @@
 ## 2. Membership & Dependency Safety
 
 - **SPEC-05.R3**: Application and database manifests declare networks; `NetworkManager` computes membership dynamically during `scan`/`sync`.
-- **SPEC-05.R4**: `hostctl network remove <name>` MUST refuse removal (exit code `3` / HTTP `409`) if any `WebService` or `DatabaseEngine` (even disabled, unless `--force`) still references `<name>` in its manifest.
+- **SPEC-05.R4**: `hostctl network remove <name>` MUST refuse removal (exit code `3` / HTTP `409`) if any `WebService`, `DatabaseEngine`, or `MailServer` (even disabled, unless `--force`) still references `<name>` in its manifest.
 - **SPEC-05.R5**: `hostctl network sync` reconciles generated `hostctl-net-<name>.service` units against `@networks/*.json`, creating missing runtime networks (namespaced `hostctl-net-<name>` for both Podman and Docker) and removing orphaned `hostctl`-managed networks with zero remaining references.
 
 ---
@@ -47,3 +47,4 @@
 ```
 
 - **SPEC-05.R8**: Allocations are stable across restarts/redeploys and only released on `hostctl remove <svc>` or when `publishHostPort` changes back to `false`.
+- **SPEC-05.R9**: Docker/Podman fixed mail host ports are `25`, `587`, `465`, `993` and optionally `4190` (ManageSieve), always bound explicitly on `0.0.0.0` per `SPEC-12`; they are not managed by `PortAllocator` and only one enabled `MailServer` is allowed (`SPEC-02.R10`).

@@ -1,0 +1,3 @@
+autoconfig.example.com, autoconfig.example.org, autodiscover.example.com, autodiscover.example.org, mail.example.com, mta-sts.example.com, mta-sts.example.org {
+    reverse_proxy mail:8080
+}

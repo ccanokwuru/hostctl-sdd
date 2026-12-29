@@ -131,6 +131,7 @@ pub struct DashboardTemplate {
     pub metrics: MetricsView,
     pub services: Vec<HealthCard>,
     pub databases: Vec<HealthCard>,
+    pub mail_servers: Vec<HealthCard>,
     pub caddy: HealthCard,
     pub error: Option<String>,
 }

@@ -1,7 +1,7 @@
 # SPEC-01: Filesystem Layout & Manifest Contracts
 
 - **Status**: Normative
-- **Schema Refs**: `schemas/host.schema.json`, `schemas/static-app.schema.json`, `schemas/web-service.schema.json`, `schemas/database.schema.json`, `schemas/network.schema.json`
+- **Schema Refs**: `schemas/host.schema.json`, `schemas/static-app.schema.json`, `schemas/web-service.schema.json`, `schemas/database.schema.json`, `schemas/mail-server.schema.json`, `schemas/extension.schema.json`, `schemas/network.schema.json`
 - **Constitution Refs**: `CONST-05`, `CONST-08`, `CONST-09`, `CONST-11`
 
 ---
@@ -180,6 +180,14 @@
 
 - **SPEC-01.R18**: Supported `engine` values are `"postgres"` and `"mariadb"`.
 - **SPEC-01.R19**: `network` MUST be an internal network (`internal: true`, default `"database"`). Attaching a database engine to `"public-web"` MUST be rejected (`CONST-12`).
+
+### 6a. Mail Server Manifest (`@infrastructure/mail/<name>/app.json`)
+
+Defined in `SPEC-12`: `type: "mail"`, `engine: "uwumail"`, required `hostname` and non-empty `domains`, optional `image`, `proxyPort` (default `8080`), `networks` (default `["public-web"]`), `resources` (default `512m` / `0.5` CPUs), `managesieve` (default `true`), `tlsMode` (`acme` default / `self-signed`), `trustedProxies` (default `[]`), and `envFile` (default `deployment.env`). Rendered `config.toml` and `deployment.env` live beside the manifest; persistent SQLite state lives under `@data/mail/<name>/`.
+
+### 6b. Declarative Extension Manifest (`@extensions/<name>/extension.json`)
+
+Defined in `SPEC-13`: data-only service templates with `kind: "service-template"`. Extensions cannot express commands, mounts, scripts, environment values, or raw Caddy directives; `hostctl ext apply` materializes an ordinary `@web-services/<name>/app.json`. Extension directory names MUST equal `manifest.name`.
 
 ---
 

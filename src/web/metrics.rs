@@ -268,6 +268,26 @@ pub fn collect_health_cards(
     (services, databases, caddy)
 }
 
+/// Collect dashboard health cards for mail server workloads (`SPEC-12`).
+pub fn collect_mail_cards(root: &Path) -> Vec<HealthCard> {
+    let mut mail_servers = Vec::new();
+    if let Ok(discovered) = DiscoveryManager::scan(root) {
+        for mail in discovered.mail_servers {
+            let status = if mail.base.enabled {
+                systemd_unit_status(&format!("hostctl-mail-{}.service", mail.base.name))
+            } else {
+                "disabled".to_string()
+            };
+            mail_servers.push(HealthCard {
+                name: mail.base.name.clone(),
+                status,
+                detail: format!("{} ({})", mail.hostname, mail.domains.join(", ")),
+            });
+        }
+    }
+    mail_servers
+}
+
 /// Engine string -> enum helper re-used by handlers.
 pub fn parse_engine(engine: &str) -> Option<DatabaseEngine> {
     match engine {

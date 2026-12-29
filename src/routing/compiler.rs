@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, HashSet};
 use crate::core::config::HostConfig;
 use crate::core::errors::{HostctlError, Result};
 use crate::discovery::scanner::DiscoveredManifests;
-use crate::manifest::{StaticAppManifest, WebServiceManifest, WwwRedirect};
+use crate::manifest::{MailServerManifest, StaticAppManifest, WebServiceManifest, WwwRedirect};
 
 /// Structured Caddy routing compiler.
 pub struct RoutingGenerator;
@@ -20,6 +20,7 @@ impl RoutingGenerator {
     pub fn compile(
         statics: &[StaticAppManifest],
         services: &[WebServiceManifest],
+        mail_servers: &[MailServerManifest],
         host: &HostConfig,
     ) -> Result<String> {
         let mut blocks: Vec<(String, String)> = Vec::new();
@@ -33,6 +34,10 @@ impl RoutingGenerator {
             .filter(|svc| svc.base.enabled && !svc.domains.is_empty())
         {
             blocks.push((svc.base.name.clone(), compile_service(svc)));
+        }
+
+        for mail in mail_servers.iter().filter(|mail| mail.base.enabled) {
+            blocks.push((mail.base.name.clone(), compile_mail(mail)));
         }
 
         blocks.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
@@ -53,6 +58,7 @@ impl RoutingGenerator {
         Self::compile(
             &discovered.statics,
             &discovered.services,
+            &discovered.mail_servers,
             &discovered.host_config,
         )
     }
@@ -221,6 +227,14 @@ fn compile_service(svc: &WebServiceManifest) -> String {
     format!("{} {{\n{}\n}}", svc.domains.join(", "), lines.join("\n"))
 }
 
+fn compile_mail(mail: &MailServerManifest) -> String {
+    let addresses = mail.route_hostnames().join(", ");
+    format!(
+        "{} {{\n    reverse_proxy {}:{}\n}}",
+        addresses, mail.base.name, mail.proxy_port
+    )
+}
+
 fn compile_ui_admin(host: &HostConfig) -> Result<Option<String>> {
     if !host.ui.enabled || !host.ui.public_exposure.enabled {
         return Ok(None);
@@ -364,7 +378,7 @@ mod tests {
             },
         ];
         let svc = service("api", &[]);
-        let out = RoutingGenerator::compile(&[app], &[svc], &HostConfig::default()).unwrap();
+        let out = RoutingGenerator::compile(&[app], &[svc], &[], &HostConfig::default()).unwrap();
         let v2 = out.find("handle_path /api/v2/*").unwrap();
         let v1 = out.find("handle /api/*").unwrap();
         let fallback = out.find("    handle {").unwrap();
@@ -381,6 +395,7 @@ mod tests {
         let out = RoutingGenerator::compile(
             &[disabled],
             &[private],
+            &[],
             &HostConfig::default(),
         )
         .unwrap();
@@ -398,7 +413,7 @@ mod tests {
         });
         svc.headers
             .insert("X-Content-Type-Options".to_string(), "nosniff".to_string());
-        let out = RoutingGenerator::compile(&[], &[svc], &HostConfig::default()).unwrap();
+        let out = RoutingGenerator::compile(&[], &[svc], &[], &HostConfig::default()).unwrap();
         assert!(out.contains("health_uri /health"));
         assert!(out.contains("health_interval 30s"));
         assert!(out.contains("health_timeout 5s"));
@@ -411,14 +426,14 @@ mod tests {
         host.ui.public_exposure.enabled = true;
         host.ui.public_exposure.domain = Some("panel.example.com".to_string());
         host.ui.public_exposure.allowed_cidrs = vec!["10.0.0.0/8".to_string()];
-        let out = RoutingGenerator::compile(&[], &[], &host).unwrap();
+        let out = RoutingGenerator::compile(&[], &[], &[], &host).unwrap();
         assert!(out.contains("@blocked not remote_ip 10.0.0.0/8"));
         assert!(out.contains("abort @blocked"));
         assert!(out.contains("reverse_proxy host.containers.internal:9090"));
         assert!(out.contains("flush_interval -1"));
 
         host.ui.public_exposure.allowed_cidrs.clear();
-        let out = RoutingGenerator::compile(&[], &[], &host).unwrap();
+        let out = RoutingGenerator::compile(&[], &[], &[], &host).unwrap();
         assert!(!out.contains("@blocked"));
         assert!(out.contains("flush_interval -1"));
     }

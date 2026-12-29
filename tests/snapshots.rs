@@ -8,10 +8,13 @@ use hostctl::core::config::HostConfig;
 use hostctl::database::units::{render_database_service_unit, render_network_unit};
 use hostctl::database::timer::{render_backup_service, render_backup_timer};
 use hostctl::database::{mariadb, postgres};
-use hostctl::manifest::{StaticAppManifest, WebServiceManifest};
+use hostctl::mail::render_mail_config;
+use hostctl::manifest::{MailServerManifest, StaticAppManifest, WebServiceManifest};
 use hostctl::routing::RoutingGenerator;
 use hostctl::runtime::Runtime;
-use hostctl::units::renderer::{render_caddy_service_unit, render_service_service_unit};
+use hostctl::units::renderer::{
+    render_caddy_service_unit, render_mail_service_unit, render_service_service_unit,
+};
 
 fn parse_static(value: serde_json::Value) -> StaticAppManifest {
     let manifest: StaticAppManifest = serde_json::from_value(value).unwrap();
@@ -25,8 +28,14 @@ fn parse_service(value: serde_json::Value) -> WebServiceManifest {
     manifest
 }
 
+fn parse_mail(value: serde_json::Value) -> MailServerManifest {
+    let manifest: MailServerManifest = serde_json::from_value(value).unwrap();
+    manifest.validate_syntax().unwrap();
+    manifest
+}
+
 fn compile(statics: Vec<StaticAppManifest>, services: Vec<WebServiceManifest>) -> String {
-    RoutingGenerator::compile(&statics, &services, &HostConfig::default()).unwrap()
+    RoutingGenerator::compile(&statics, &services, &[], &HostConfig::default()).unwrap()
 }
 
 #[test]
@@ -142,8 +151,65 @@ fn golden_public_ui_admin_block() {
         vec!["10.0.0.0/8".to_string(), "192.168.0.0/16".to_string()];
     host.validate().unwrap();
 
-    let output = RoutingGenerator::compile(&[], &[], &host).unwrap();
+    let output = RoutingGenerator::compile(&[], &[], &[], &host).unwrap();
     assert_eq!(output, include_str!("golden/routes-ui-public.caddy"));
+}
+
+#[test]
+fn golden_mail_routes_and_uwumail_config() {
+    let mail = parse_mail(serde_json::json!({
+        "schemaVersion": 1,
+        "name": "mail",
+        "type": "mail",
+        "engine": "uwumail",
+        "enabled": true,
+        "hostname": "mail.example.com",
+        "domains": ["example.org", "example.com"]
+    }));
+    let output = RoutingGenerator::compile(
+        &[],
+        &[],
+        &[mail.clone()],
+        &HostConfig::default(),
+    )
+    .unwrap();
+    assert_eq!(output, include_str!("golden/routes-mail.caddy"));
+
+    let config = render_mail_config(&mail, &HostConfig::default());
+    assert_eq!(config, include_str!("golden/mail-uwumail.toml"));
+
+    let mut staging_host = HostConfig::default();
+    staging_host.acme_staging = true;
+    let staging = render_mail_config(&mail, &staging_host);
+    assert!(staging.contains(
+        "acme_directory = \"https://acme-staging-v02.api.letsencrypt.org/directory\""
+    ));
+
+    let root = Path::new("/opt/host");
+    let podman = Runtime::podman();
+    let unit = render_mail_service_unit(&mail, root, &podman);
+    assert_eq!(unit, render_mail_service_unit(&mail, root, &podman));
+    assert!(unit.contains("ExecStart=podman run --name hostctl-mail-mail"));
+    assert!(unit.contains("--network hostctl-net-public-web --network-alias mail"));
+    assert!(unit.contains("-p 0.0.0.0:25:25 -p 0.0.0.0:587:587 -p 0.0.0.0:465:465 -p 0.0.0.0:993:993 -p 0.0.0.0:4190:4190"));
+    assert!(unit.contains("--memory 512m --cpus 0.5"));
+    assert!(unit.contains("--read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges --sysctl net.ipv4.ip_unprivileged_port_start=0"));
+    assert!(unit.contains("-v /opt/host/@infrastructure/mail/mail/config.toml:/config/config.toml:ro,Z"));
+    assert!(unit.contains("-v /opt/host/@data/mail/mail:/data:Z"));
+    assert!(unit.contains("ghcr.io/minifyx/uwumail-server:latest --config /config/config.toml serve"));
+    assert!(unit.contains("Wants=hostctl-net-public-web.service"));
+
+    let docker_unit = render_mail_service_unit(&mail, root, &Runtime::docker());
+    assert!(docker_unit.contains("Environment=DOCKER_HOST=unix://%t/docker.sock"));
+    assert!(docker_unit.contains("ExecStartPre=docker pull"));
+    assert!(!docker_unit.contains("podman"));
+
+    let mut no_sieve = mail.clone();
+    no_sieve.managesieve = false;
+    let no_sieve_unit = render_mail_service_unit(&no_sieve, root, &podman);
+    assert!(!no_sieve_unit.contains("-p 0.0.0.0:4190:4190"));
+    let no_sieve_config = render_mail_config(&no_sieve, &HostConfig::default());
+    assert!(no_sieve_config.contains("managesieve = \"\""));
 }
 
 #[test]

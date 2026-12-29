@@ -22,19 +22,22 @@ On `DiscoveryManager::scan(root)`:
 3. Scan `@infrastructure/databases/*/app.json` (ignore hidden `.` dirs).
 4. Scan `@statics/*/app.json` (ignore hidden `.` dirs; ignore dirs missing `app.json` and log a `WARN`).
 5. Scan `@web-services/*/app.json` (ignore hidden `.` dirs; ignore dirs missing `app.json` and log a `WARN`).
-6. **Security rule (`CONST-09`)**: Never `exec`, `source`, or evaluate any file in `@statics/*` or `@web-services/*`.
+6. Scan `@infrastructure/mail/*/app.json` (ignore hidden `.` dirs; ignore dirs missing `app.json` and log a `WARN`; `SPEC-12`).
+7. Scan `@extensions/*/extension.json` (ignore hidden `.` dirs; ignore dirs missing `extension.json` and log a `WARN`; validate directory name equals `name`; `SPEC-13`). Extensions are templates and do not participate in resource name/domain/port conflict rules until applied as normal services.
+8. **Security rule (`CONST-09`)**: Never `exec`, `source`, or evaluate any file in `@statics/*`, `@web-services/*`, or `@extensions/*`.
 
 ---
 
 ## 3. Cross-Manifest Conflict & Integrity Rules
 
 Validation MUST fail atomically (preventing registry update, unit writes, or Caddy reload) if ANY enabled resource violates:
-- **SPEC-02.R4 — Unique Resource Names**: No duplicate names within or across `@statics` and `@web-services`.
-- **SPEC-02.R5 — Unique Domains**: No domain in `domains[]` (including expanded `www.` alias when `wwwRedirect` is `"to-apex"` or `"to-www"`) may collide across two enabled apps/services or with `ui.publicExposure.domain`.
-- **SPEC-02.R6 — Valid Network References**: Every `networks[].name` declared by a `WebService` or `DatabaseEngine` MUST exist in `@networks/` and have `enabled: true`.
+- **SPEC-02.R4 - Unique Resource Names**: No duplicate names within or across `@statics`, `@web-services`, and `@infrastructure/mail`.
+- **SPEC-02.R5 - Unique Domains**: No domain in `domains[]` (including expanded `www.` alias when `wwwRedirect` is `"to-apex"` or `"to-www"`, plus a mail server's `hostname` and derived `mta-sts.<d>`, `autoconfig.<d>`, `autodiscover.<d>` routes for each declared mail domain) may collide across two enabled resources or with `ui.publicExposure.domain`.
+- **SPEC-02.R6 - Valid Network References**: Every `networks[].name` declared by a `WebService` or `MailServer`, and every `DatabaseEngine.network`, MUST exist in `@networks/` and have `enabled: true`.
 - **SPEC-02.R7 — Valid Subpath Service References**: Every `StaticApp.subpaths[].service` MUST resolve to an enabled `WebService` that has `internalPort` configured and shares at least one network with Caddy (`public-web`).
 - **SPEC-02.R8 — Valid Database References**: If `WebService.database` is set, the referenced `DatabaseEngine` MUST exist and be enabled, and the service MUST declare membership in that DB engine's network (e.g., `database`).
-- **SPEC-02.R9 — Host Port Uniqueness**: No two services with `publishHostPort: true` may hold the same port in `@runtime/ports.json`.
+- **SPEC-02.R9 - Host Port Uniqueness**: No two services with `publishHostPort: true` may hold the same port in `@runtime/ports.json`.
+- **SPEC-02.R10 - Fixed Mail Ports**: At most one enabled mail server may exist per host because every mail server publishes fixed host ports `25`, `587`, `465`, `993` (and `4190` when ManageSieve is enabled).
 
 ---
 
@@ -74,6 +77,26 @@ After successful scan + validation, `hostctl` computes membership lists, current
       "enabled": true,
       "network": "database",
       "provisionedDbs": ["api_db"]
+    }
+  ],
+  "mailServers": [
+    {
+      "name": "mail",
+      "engine": "uwumail",
+      "hostname": "mail.example.com",
+      "domains": ["example.com"],
+      "image": "ghcr.io/minifyx/uwumail-server:latest",
+      "networks": ["public-web"],
+      "proxyPort": 8080,
+      "enabled": true
+    }
+  ],
+  "extensions": [
+    {
+      "name": "uptime-kuma",
+      "version": "1.0.0",
+      "kind": "service-template",
+      "enabled": true
     }
   ]
 }

@@ -133,10 +133,10 @@ This repository is the **Spec-Driven Development (SDD) Kit** — a complete blue
 |-----------|---------|
 | `00-CONSTITUTION.md` | Immutable architectural rules (`CONST-01`..`CONST-14`) |
 | `01-ARCHITECTURE.md` | System design, component boundaries, 1 GB RAM budget |
-| `specs/*.md` | 11 normative specifications (e.g., how reconciliation works) |
+| `specs/*.md` | 13 normative specifications (e.g., how reconciliation works) |
 | `schemas/*.schema.json` | JSON Schemas defining manifest contracts |
 | `phases/PHASE-X-*.md` | Ordered implementation roadmap |
-| `adr/ADR-001..ADR-007` | Architecture Decision Records explaining trade-offs |
+| `adr/ADR-001..ADR-009` | Architecture Decision Records explaining trade-offs |
 
 **Status**: Specifications complete. Phases 0–5 implemented; Phase 6 (CI/CD, hardening & release) remaining.
 
@@ -159,6 +159,41 @@ This repository is the **Spec-Driven Development (SDD) Kit** — a complete blue
 - **Resource-constrained environments** (1GB RAM is the target ceiling)
 
 ---
+
+## Lightweight Mail Server (UwUMail)
+
+`hostctl mail install <name> --hostname <fqdn> --domain <domain>...` installs a first-class
+[UwUMail](https://github.com/minifyx/uwumail-server) workload under `@infrastructure/mail/<name>/`
+(`SPEC-12`, `ADR-008`):
+
+- Validated manifest (`type: "mail"`, `engine: "uwumail"`) rendered into a deterministic read-only
+  `config.toml`; UwUMail's own HTTP listeners are disabled and Caddy proxies the web/ACME routes to
+  its internal `proxyPort`.
+- Runtime-agnostic systemd user unit with fixed SMTP/IMAP ports `25/587/465/993` (+ optional
+  ManageSieve `4190`), `--memory`/`--cpus` limits, and container hardening.
+- Caddy routes for `hostname`, `mta-sts.<domain>`, `autoconfig.<domain>`, and
+  `autodiscover.<domain>`.
+- `hostctl mail list` lists discovered mail manifests. Only one enabled mail server is allowed per
+  host because mail host ports are fixed.
+- Host prerequisites: sysctl `net.ipv4.ip_unprivileged_port_start <= 25`, firewall TCP
+  `25/465/587/993` (+ `4190`), provider firewall, PTR/rDNS, and MX/SPF/DKIM/DMARC/MTA-STS DNS
+  records. Back up `@data/mail/<name>/` while the container is stopped.
+
+## Declarative Extensions
+
+`hostctl` supports data-only extensions under `@extensions/<name>/extension.json` (`SPEC-13`,
+`ADR-009`):
+
+- Extensions are schema-validated **service templates** (`kind: "service-template"`) describing an
+  image, internal port, networks, health check, resource limits, headers, and env filename.
+- They cannot carry commands, mounts, scripts, env values, or raw Caddy directives, preserving the
+  no-shell-interpolation, no-script-execution, and structured-routing invariants.
+- `hostctl ext list` lists available templates. `hostctl ext apply <extension> <name>
+  [--domain <domain>]... [--image <ref>]` validates conflicts before writing and materializes a
+  normal `@web-services/<name>/app.json` plus a `0600` empty env file when missing. Run
+  `hostctl sync` afterward as usual; later edits to an extension never retroactively change
+  existing services.
+- Extension summaries are included in `@runtime/registry.json` and `GET /api/v1/status`.
 
 ## Contributing
 

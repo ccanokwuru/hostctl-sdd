@@ -4,7 +4,9 @@
 
 pub mod apps;
 pub mod databases;
+pub mod extensions;
 pub mod infra;
+pub mod mail;
 pub mod networks;
 pub mod ports;
 pub mod routing;
@@ -79,6 +81,14 @@ pub enum Commands {
     #[command(name = "db", subcommand)]
     Db(databases::DbCmd),
 
+    /// Lightweight mail server management (`hostctl mail ...`)
+    #[command(name = "mail", subcommand)]
+    Mail(mail::MailCmd),
+
+    /// Declarative extension templates (`hostctl ext ...`)
+    #[command(name = "ext", subcommand)]
+    Ext(extensions::ExtCmd),
+
     /// Caddy routing management
     #[command(subcommand)]
     Routes(routing::RoutesCmd),
@@ -116,6 +126,8 @@ impl Cli {
             Commands::Apps(cmd) => cmd.run(self.global),
             Commands::Networks(cmd) => cmd.run(self.global),
             Commands::Db(cmd) => cmd.run(self.global),
+            Commands::Mail(cmd) => cmd.run(self.global),
+            Commands::Ext(cmd) => cmd.run(self.global),
             Commands::Routes(cmd) => cmd.run(self.global),
             Commands::Ports(cmd) => cmd.run(self.global),
             Commands::Infra(cmd) => cmd.run(self.global),

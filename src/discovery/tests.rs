@@ -112,6 +112,28 @@ fn write_database(root: &Path, name: &str, manifest: &Value) {
     );
 }
 
+fn mail_manifest(name: &str, hostname: &str, domains: &[&str]) -> Value {
+    json!({
+        "schemaVersion": 1,
+        "name": name,
+        "type": "mail",
+        "engine": "uwumail",
+        "enabled": true,
+        "hostname": hostname,
+        "domains": domains,
+        "proxyPort": 8080,
+        "networks": ["public-web"]
+    })
+}
+
+fn write_mail(root: &Path, name: &str, manifest: &Value) {
+    write_json(
+        root,
+        &format!("@infrastructure/mail/{}/app.json", name),
+        manifest,
+    );
+}
+
 fn full_fixture() -> TempDir {
     let temp = setup_root();
     let root = temp.path();
@@ -513,6 +535,76 @@ fn test_host_port_duplicate_allocation_fails_exit_2() {
         .find(|s| s.name == "worker-a")
         .unwrap();
     assert_eq!(worker_a.host_port, Some(31000));
+}
+
+#[test]
+fn test_mail_server_scan_registry_and_conflicts() {
+    let temp = setup_root();
+    let root = temp.path();
+    let mail = mail_manifest("mail", "mail.example.com", &["example.com"]);
+    write_mail(root, "mail", &mail);
+
+    let (discovered, ports) = discover_and_validate(root).unwrap();
+    assert_eq!(discovered.mail_servers.len(), 1);
+    let registry = build_registry_with_timestamp(
+        root,
+        &discovered,
+        ports.as_ref(),
+        "2026-12-29T00:00:00Z",
+    )
+    .unwrap();
+    assert_eq!(registry.mail_servers.len(), 1);
+    assert_eq!(registry.mail_servers[0].name, "mail");
+    assert_eq!(registry.mail_servers[0].engine, "uwumail");
+    assert_eq!(registry.mail_servers[0].hostname, "mail.example.com");
+    assert_eq!(registry.mail_servers[0].proxy_port, 8080);
+    assert_eq!(registry.mail_servers[0].networks, vec!["public-web"]);
+    assert_eq!(
+        registry.networks["public-web"].members,
+        vec!["caddy".to_string(), "mail".to_string()]
+    );
+    let schema: Value =
+        serde_json::from_str(include_str!("../../schemas/registry.schema.json")).unwrap();
+    let validator = jsonschema::Validator::new(&schema).unwrap();
+    assert!(validator.validate(&serde_json::to_value(&registry).unwrap()).is_ok());
+
+    // Mail-derived route hostname collides with a web service domain.
+    write_service(
+        root,
+        "api",
+        &service_manifest("api", &["mta-sts.example.com"], &["public-web"]),
+    );
+    let err = discover_and_validate(root).unwrap_err();
+    assert_eq!(err.exit_code(), 2);
+
+    // Missing network reference fails.
+    fs::remove_dir_all(root.join("@web-services/api")).unwrap();
+    let mut bad_net = mail.clone();
+    bad_net["networks"] = json!(["missing-net"]);
+    write_mail(root, "mail", &bad_net);
+    let err = discover_and_validate(root).unwrap_err();
+    assert_eq!(err.exit_code(), 2);
+    write_mail(root, "mail", &mail);
+
+    // A second enabled mail server violates the fixed-port uniqueness rule.
+    let second = mail_manifest("mail2", "mail2.example.com", &["example.org"]);
+    write_mail(root, "mail2", &second);
+    let err = discover_and_validate(root).unwrap_err();
+    assert_eq!(err.exit_code(), 2);
+
+    // Disabling the second is allowed.
+    let mut disabled = second.clone();
+    disabled["enabled"] = json!(false);
+    write_mail(root, "mail2", &disabled);
+    assert!(discover_and_validate(root).is_ok());
+
+    // Resource name collisions across mail and static apps fail.
+    let mut conflicting = mail.clone();
+    conflicting["name"] = json!("site");
+    write_json(root, "@infrastructure/mail/site/app.json", &conflicting);
+    write_static(root, "site", &static_manifest("site", &["site.example.com"]));
+    let err = discover_and_validate(root).unwrap_err();
+    assert_eq!(err.exit_code(), 2);
 }
 
 #[test]

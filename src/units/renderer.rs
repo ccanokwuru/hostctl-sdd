@@ -15,7 +15,7 @@
 use sha2::{Digest, Sha256};
 
 use crate::core::config::HostConfig;
-use crate::manifest::{DatabaseEngine, WebServiceManifest};
+use crate::manifest::{DatabaseEngine, MailServerManifest, WebServiceManifest};
 use crate::runtime::Runtime;
 
 /// Managed marker header required on every hostctl-generated systemd unit.
@@ -282,6 +282,76 @@ pub fn render_database_service_unit(
     ));
     lines.push(format!("ExecStop=-{binary} stop --time 30 hostctl-db-{engine_str}"));
     lines.push(format!("ExecStopPost=-{binary} rm -f hostctl-db-{engine_str}"));
+    lines.push("Restart=always".to_string());
+    lines.push("RestartSec=5".to_string());
+    lines.push("".to_string());
+    lines.push("[Install]".to_string());
+    lines.push("WantedBy=default.target".to_string());
+
+    build_unit(&lines.join("\n"))
+}
+
+/// Render a UwUMail Server container unit (`hostctl-mail-<name>.service`, SPEC-12).
+pub fn render_mail_service_unit(
+    mail: &MailServerManifest,
+    root: &std::path::Path,
+    runtime: &Runtime,
+) -> String {
+    let binary = runtime.binary();
+    let name = &mail.base.name;
+    let mut lines: Vec<String> = Vec::new();
+    lines.push("[Unit]".to_string());
+    lines.push(format!("Description=hostctl mail server {name}"));
+
+    let mut wants: Vec<String> = Vec::new();
+    let mut after: Vec<String> = Vec::new();
+    for net in &mail.networks {
+        wants.push(format!("hostctl-net-{net}.service"));
+        after.push(format!("hostctl-net-{net}.service"));
+    }
+    if !wants.is_empty() {
+        lines.push(format!("Wants={}", wants.join(" ")));
+        lines.push(format!("After={}", after.join(" ")));
+    }
+    lines.push("".to_string());
+    lines.push("[Service]".to_string());
+    lines.extend(runtime_env_lines(runtime));
+    lines.push(format!("ExecStartPre={binary} pull {}", mail.image));
+
+    let mut run_cmd = format!("{binary} run --name hostctl-mail-{name}");
+    for net in &mail.networks {
+        run_cmd.push_str(&format!(
+            " --network {} --network-alias {name}",
+            runtime_network_name(net)
+        ));
+    }
+    for port in [25u16, 587, 465, 993] {
+        run_cmd.push_str(&format!(" -p 0.0.0.0:{port}:{port}"));
+    }
+    if mail.managesieve {
+        run_cmd.push_str(" -p 0.0.0.0:4190:4190");
+    }
+    run_cmd.push_str(&format!(
+        " --env-file {}/@infrastructure/mail/{name}/{}",
+        root.display(),
+        mail.env_file
+    ));
+    run_cmd.push_str(&format!(
+        " -v {}/@infrastructure/mail/{name}/config.toml:/config/config.toml:ro,Z",
+        root.display()
+    ));
+    run_cmd.push_str(&format!(
+        " -v {}/@data/mail/{name}:/data:Z",
+        root.display()
+    ));
+    run_cmd.push_str(
+        " --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges --sysctl net.ipv4.ip_unprivileged_port_start=0",
+    );
+    run_cmd.push_str(&format!(" --memory {} --cpus {}", mail.memory(), mail.cpus()));
+    run_cmd.push_str(&format!(" {} --config /config/config.toml serve", mail.image));
+    lines.push(format!("ExecStart={run_cmd}"));
+    lines.push(format!("ExecStop=-{binary} stop --time 30 hostctl-mail-{name}"));
+    lines.push(format!("ExecStopPost=-{binary} rm -f hostctl-mail-{name}"));
     lines.push("Restart=always".to_string());
     lines.push("RestartSec=5".to_string());
     lines.push("".to_string());

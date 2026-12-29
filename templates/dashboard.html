@@ -49,6 +49,25 @@
   </div>
 </div>
 <div class="panel">
+  <h2>Mail servers</h2>
+  {% if mail_servers.is_empty() %}
+    <p class="muted">No mail servers registered.</p>
+  {% else %}
+    <table>
+      <thead><tr><th>Server</th><th>State</th><th>Hostname / domains</th></tr></thead>
+      <tbody>
+      {% for card in mail_servers %}
+        <tr>
+          <td>{{ card.name }}</td>
+          <td>{{ card.status }}</td>
+          <td>{{ card.detail }}</td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  {% endif %}
+</div>
+<div class="panel">
   <h2>Caddy</h2>
   <p><strong>{{ caddy.name }}</strong>: {{ caddy.status }} <span class="muted">{{ caddy.detail }}</span></p>
 </div>

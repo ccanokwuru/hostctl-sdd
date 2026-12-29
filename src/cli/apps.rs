@@ -180,6 +180,7 @@ pub enum OutputFormat {
 pub enum AppTypeFilter {
     Static,
     Service,
+    Mail,
     All,
 }
 
@@ -230,19 +231,21 @@ fn scan_cmd(args: ScanArgs, global: crate::cli::GlobalFlags) -> Result<()> {
         println!("{}", serde_json::to_string_pretty(&registry)?);
     } else if global.dry_run {
         println!(
-            "DRY RUN: scanned {} network(s), {} database(s), {} static app(s), {} web service(s); registry not written",
+            "DRY RUN: scanned {} network(s), {} database(s), {} static app(s), {} web service(s), {} mail server(s); registry not written",
             registry.networks.len(),
             registry.databases.len(),
             registry.statics.len(),
-            registry.services.len()
+            registry.services.len(),
+            registry.mail_servers.len()
         );
     } else {
         println!(
-            "Scanned {} network(s), {} database(s), {} static app(s), {} web service(s)",
+            "Scanned {} network(s), {} database(s), {} static app(s), {} web service(s), {} mail server(s)",
             registry.networks.len(),
             registry.databases.len(),
             registry.statics.len(),
-            registry.services.len()
+            registry.services.len(),
+            registry.mail_servers.len()
         );
         println!("Registry written to {}", registry_path(&ctx.root).display());
     }
@@ -281,6 +284,10 @@ fn list_cmd(args: ListArgs, global: crate::cli::GlobalFlags) -> Result<()> {
         args.type_filter,
         None | Some(AppTypeFilter::Service) | Some(AppTypeFilter::All)
     );
+    let show_mail = matches!(
+        args.type_filter,
+        None | Some(AppTypeFilter::Mail) | Some(AppTypeFilter::All)
+    );
 
     let json_output = global.json || matches!(args.format, OutputFormat::Json);
     if json_output {
@@ -294,9 +301,15 @@ fn list_cmd(args: ListArgs, global: crate::cli::GlobalFlags) -> Result<()> {
         } else {
             serde_json::json!([])
         };
+        let mail_servers = if show_mail {
+            serde_json::to_value(&registry.mail_servers)?
+        } else {
+            serde_json::json!([])
+        };
         let output = serde_json::json!({
             "statics": statics,
             "services": services,
+            "mailServers": mail_servers,
         });
         println!("{}", serde_json::to_string_pretty(&output)?);
     } else {
@@ -326,6 +339,18 @@ fn list_cmd(args: ListArgs, global: crate::cli::GlobalFlags) -> Result<()> {
                     } else {
                         svc.domains.join(", ")
                     }
+                );
+                printed = true;
+            }
+        }
+        if show_mail {
+            for mail in &registry.mail_servers {
+                println!(
+                    "{:<9} {:<24} {:<8} {}",
+                    "mail",
+                    mail.name,
+                    if mail.enabled { "yes" } else { "no" },
+                    format!("{} (host: {})", mail.domains.join(", "), mail.hostname)
                 );
                 printed = true;
             }

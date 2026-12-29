@@ -64,7 +64,20 @@ api.example.com {
 - **SPEC-04.R4**: Upstream target MUST use `<network_alias>:<internalPort>` (not host IP), relying on the OCI runtime's bridge network DNS (`hostctl-net-public-web`) on the configured runtime.
 - **SPEC-04.R5**: If `compression == false`, omit `encode zstd gzip`.
 
-### 2.3 Opt-in Web UI Admin Block
+### 2.3 Mail Server Block
+
+For each enabled `MailServer` (`SPEC-12`), emit one deterministic block whose address list is `hostname`, then `mta-sts.<domain>`, `autoconfig.<domain>`, `autodiscover.<domain>` for each declared domain (sorted), with `reverse_proxy <name>:<proxyPort>` on `public-web`:
+
+```caddyfile
+mail.example.com, mta-sts.example.com, autoconfig.example.com, autodiscover.example.com {
+    reverse_proxy mail:8080
+}
+```
+
+- **SPEC-04.R5a**: Mail routes MUST proxy to UwUMail's `proxy` listener (`proxyPort`, default `8080`), never its disabled port 80; `/.well-known/acme-challenge/` and `/.well-known/mta-sts.txt` flow through the same reverse proxy.
+- **SPEC-04.R5b**: All emitted mail hostnames participate in `SPEC-02.R5` domain collision checks.
+
+### 2.4 Opt-in Web UI Admin Block
 When `host.ui.enabled == true` AND `host.ui.publicExposure.enabled == true`:
 ```caddyfile
 panel.example.com {

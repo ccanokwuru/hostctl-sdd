@@ -126,6 +126,10 @@ WantedBy=default.target
 
 Defined in `SPEC-06`; follows the same native unit shape, attaches only to an internal `hostctl-net-<network>`, uses `--env-file`, mounts `@data/<engine>`, and **MUST NOT** publish host ports (`CONST-12`).
 
+### 2.5 Mail Server (`hostctl-mail-<name>.service`)
+
+Defined in `SPEC-12`; follows the same native unit shape, attaches to the manifest `networks` (usually `public-web`), publishes fixed mail ports (`25`, `587`, `465`, `993`, optional `4190`), mounts rendered `config.toml` read-only and `@data/mail/<name>` at `/data`, runs with `--read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges --sysctl net.ipv4.ip_unprivileged_port_start=0`, and stages under `@units/mail/`.
+
 ---
 
 ## 3. Service Deployment, Health Verification & Rollback

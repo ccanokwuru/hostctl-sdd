@@ -54,6 +54,30 @@ pub struct RegistryDatabase {
     pub provisioned_dbs: Vec<String>,
 }
 
+/// Derived registry entry for a mail server.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RegistryMailServer {
+    pub name: String,
+    pub engine: String,
+    pub hostname: String,
+    pub domains: Vec<String>,
+    pub image: String,
+    pub networks: Vec<String>,
+    pub proxy_port: u16,
+    pub enabled: bool,
+}
+
+/// Derived registry entry for a declarative extension template.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RegistryExtension {
+    pub name: String,
+    pub version: String,
+    pub kind: String,
+    pub enabled: bool,
+}
+
 /// Derived registry (`@runtime/registry.json`, matches `registry.schema.json`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -64,6 +88,8 @@ pub struct DerivedRegistry {
     pub statics: Vec<RegistryStatic>,
     pub services: Vec<RegistryService>,
     pub databases: Vec<RegistryDatabase>,
+    pub mail_servers: Vec<RegistryMailServer>,
+    pub extensions: Vec<RegistryExtension>,
 }
 
 impl DerivedRegistry {
@@ -86,6 +112,22 @@ impl DerivedRegistry {
                 return Err(HostctlError::validation(format!(
                     "Invalid database engine in registry: {}",
                     db.engine
+                )));
+            }
+        }
+        for mail in &self.mail_servers {
+            if mail.engine != "uwumail" {
+                return Err(HostctlError::validation(format!(
+                    "Invalid mail engine in registry: {}",
+                    mail.engine
+                )));
+            }
+        }
+        for ext in &self.extensions {
+            if ext.kind != "service-template" {
+                return Err(HostctlError::validation(format!(
+                    "Invalid extension kind in registry: {}",
+                    ext.kind
                 )));
             }
         }
@@ -135,6 +177,11 @@ pub fn build_registry_with_timestamp(
         for db in &discovered.databases {
             if db.base.enabled && db.network == network.name {
                 members.insert(db.base.name.clone());
+            }
+        }
+        for mail in &discovered.mail_servers {
+            if mail.base.enabled && mail.networks.iter().any(|n| n == &network.name) {
+                members.insert(mail.base.name.clone());
             }
         }
         networks.insert(
@@ -196,6 +243,33 @@ pub fn build_registry_with_timestamp(
     }
     databases.sort_by(|a, b| a.engine.cmp(&b.engine));
 
+    let mut mail_servers: Vec<RegistryMailServer> = Vec::new();
+    for mail in &discovered.mail_servers {
+        mail_servers.push(RegistryMailServer {
+            name: mail.base.name.clone(),
+            engine: mail.engine.as_str().to_string(),
+            hostname: mail.hostname.clone(),
+            domains: mail.domains.clone(),
+            image: mail.image.clone(),
+            networks: mail.networks.clone(),
+            proxy_port: mail.proxy_port,
+            enabled: mail.base.enabled,
+        });
+    }
+    mail_servers.sort_by(|a, b| a.name.cmp(&b.name));
+
+    let mut extensions: Vec<RegistryExtension> = discovered
+        .extensions
+        .iter()
+        .map(|ext| RegistryExtension {
+            name: ext.name.clone(),
+            version: ext.version.clone(),
+            kind: ext.kind.as_str().to_string(),
+            enabled: ext.enabled,
+        })
+        .collect();
+    extensions.sort_by(|a, b| a.name.cmp(&b.name));
+
     let registry = DerivedRegistry {
         schema_version: 1,
         generated_at: generated_at.into(),
@@ -203,6 +277,8 @@ pub fn build_registry_with_timestamp(
         statics,
         services,
         databases,
+        mail_servers,
+        extensions,
     };
     registry.validate()?;
     Ok(registry)

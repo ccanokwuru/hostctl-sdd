@@ -11,11 +11,15 @@ use crate::core::errors::{HostctlError, Result};
 use serde::{Deserialize, Serialize};
 
 mod database;
+mod extension;
+mod mail_server;
 mod network;
 mod static_app;
 mod web_service;
 
 pub use database::*;
+pub use extension::*;
+pub use mail_server::*;
 pub use network::*;
 pub use static_app::*;
 pub use web_service::*;
@@ -49,6 +53,7 @@ pub enum AppType {
     Static,
     Service,
     Database,
+    Mail,
 }
 
 /// Common manifest header fields (flattened into manifests).
