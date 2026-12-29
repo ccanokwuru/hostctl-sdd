@@ -1,7 +1,7 @@
 //! Reconcile module - Phase 2+
 //!
 //! Reconciliation engine for `hostctl sync`:
-//! diff desired vs actual systemd-unit state, write changed units,
+//! diff desired vs actual unit/systemd state, write changed units,
 //! orphan cleanup, daemon-reload, minimal restarts.
 
 use crate::core::errors::Result;

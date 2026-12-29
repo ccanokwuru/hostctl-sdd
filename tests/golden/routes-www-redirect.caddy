@@ -1,0 +1,12 @@
+www.example.com {
+    redir https://example.com{uri} permanent
+}
+
+example.com {
+    root * /srv/sites/site/current/public
+    encode zstd gzip
+    header {
+        X-Frame-Options "SAMEORIGIN"
+    }
+    file_server
+}

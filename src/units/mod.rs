@@ -1,7 +1,12 @@
-//! Unit module - Phase 2+
+//! Runtime-agnostic systemd unit renderer - Phase 2+.
 //!
-//! Native systemd user unit renderers (containers, networks, volumes) that are
-//! OCI runtime-agnostic: generated units invoke the configured runtime CLI
-//! (`podman` or `docker`) with explicit argument arrays.
+//! Renders native systemd `.service` units (managed header + content hash)
+//! parameterized by the configured OCI runtime (`podman` or `docker`).
+//! No Podman-specific Quadlet syntax is emitted.
 
 pub mod renderer;
+
+/// Placeholder retained for backwards compatibility.
+pub fn placeholder() {
+    println!("Units module - Phase 2");
+}

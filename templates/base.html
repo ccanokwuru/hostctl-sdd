@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}hostctl{% endblock %}</title>
+  <link rel="stylesheet" href="{{ layout.assets.css }}">
+  <script src="{{ layout.assets.htmx }}" defer></script>
+  <script src="{{ layout.assets.js }}" defer></script>
+  <script src="{{ layout.assets.alpine }}" defer></script>
+</head>
+<body data-csrf="{{ layout.csrf }}">
+  <header class="topbar">
+    <span class="brand">hostctl</span>
+    <nav class="main-nav">
+      <a href="/" class="{% if layout.active == "dashboard" %}active{% endif %}">Dashboard</a>
+      <a href="/apps" class="{% if layout.active == "apps" %}active{% endif %}">Apps</a>
+      <a href="/routes" class="{% if layout.active == "routes" %}active{% endif %}">Routes</a>
+      <a href="/networks" class="{% if layout.active == "networks" %}active{% endif %}">Networks</a>
+      <a href="/databases" class="{% if layout.active == "databases" %}active{% endif %}">Databases</a>
+      <a href="/settings" class="{% if layout.active == "settings" %}active{% endif %}">Settings</a>
+    </nav>
+    <div class="userbox">
+      <span>{{ layout.username }}</span>
+      <form method="post" action="/logout" class="inline">
+        <input type="hidden" name="_csrf" value="{{ layout.csrf }}">
+        <button type="submit">Logout</button>
+      </form>
+    </div>
+  </header>
+  <main>
+    {% if layout.no_users %}
+      <div class="alert warn">
+        No admin user exists yet. Run <code>hostctl ui password</code> via SSH to create one before signing in.
+      </div>
+    {% endif %}
+    {% block content %}{% endblock %}
+  </main>
+</body>
+</html>

@@ -8,10 +8,10 @@
 //! deterministic in-memory state for cross-platform testing.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
 use crate::core::errors::{HostctlError, Result};
-use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
 /// Supported OCI-compatible container runtime backends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -114,6 +114,22 @@ impl Runtime {
     }
 }
 
+/// Environment variables required for host-side CLI invocations of the
+/// configured runtime (for rootless Docker: `DOCKER_HOST` pointing at the
+/// user's socket when not already set by the caller).
+pub fn runtime_env_vars(runtime: &Runtime) -> Vec<(String, String)> {
+    if !runtime.is_docker() || std::env::var_os("DOCKER_HOST").is_some() {
+        return Vec::new();
+    }
+    match std::env::var_os("XDG_RUNTIME_DIR") {
+        Some(dir) if !dir.is_empty() => vec![(
+            "DOCKER_HOST".to_string(),
+            format!("unix://{}/docker.sock", std::path::Path::new(&dir).display()),
+        )],
+        _ => Vec::new(),
+    }
+}
+
 /// Information about a container runtime network.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ContainerRuntimeNetwork {
@@ -149,7 +165,7 @@ pub enum HealthStatus {
 }
 
 /// Async trait for invoking a container runtime CLI.
-///\n
+///
 /// All subprocess calls use explicit argument arrays (`Command::args`) per
 /// `CONST-10`; never `sh -c` or shell interpolation. Supports Podman, Docker,
 /// and other OCI-compliant runtimes.
@@ -184,7 +200,7 @@ pub trait ContainerRuntimeCli: Send + Sync {
 }
 
 /// Async trait for invoking the `systemctl --user` CLI.
-///\n
+///
 /// All subprocess calls use explicit argument arrays per `CONST-10`.
 #[async_trait::async_trait]
 pub trait SystemdUserCli: Send + Sync {
@@ -213,14 +229,14 @@ pub trait SystemdUserCli: Send + Sync {
 /// Real `ContainerRuntimeCli` backed by a configurable OCI runtime binary.
 /// Use [`RealContainerRuntimeCli::podman`] or [`RealContainerRuntimeCli::docker`].
 pub struct RealContainerRuntimeCli {
-    binary: String,
+    runtime: Runtime,
 }
 
 impl RealContainerRuntimeCli {
     /// Adapter for the runtime described by `runtime`.
     pub fn new(runtime: &Runtime) -> Self {
         Self {
-            binary: runtime.binary.clone(),
+            runtime: runtime.clone(),
         }
     }
 
@@ -236,7 +252,23 @@ impl RealContainerRuntimeCli {
 
     /// The underlying CLI binary name.
     pub fn binary(&self) -> &str {
-        &self.binary
+        self.runtime.binary()
+    }
+
+    /// Build a runtime CLI invocation with the backend environment applied
+    /// (e.g. `DOCKER_HOST` for rootless Docker).
+    fn command(&self) -> tokio::process::Command {
+        let mut cmd = tokio::process::Command::new(self.runtime.binary());
+        for (key, value) in runtime_env_vars(&self.runtime) {
+            cmd.env(key, value);
+        }
+        cmd
+    }
+}
+
+impl Default for RealContainerRuntimeCli {
+    fn default() -> Self {
+        Self::podman()
     }
 }
 
@@ -244,21 +276,28 @@ impl RealContainerRuntimeCli {
 impl ContainerRuntimeCli for RealContainerRuntimeCli {
     async fn network_exists(&self, name: &str) -> Result<bool> {
         let filter = format!("name={name}");
-        let output = tokio::process::Command::new(&self.binary)
-            .args(["network", "ls", "--filter", &filter, "--format", "json"])
+        let output = self.command()
+            .args([
+                "network",
+                "ls",
+                "--filter",
+                &filter,
+                "--format",
+                "json",
+            ])
             .output()
             .await
             .map_err(|e| {
                 HostctlError::io_error(format!(
                     "Failed to run {} network ls: {}",
-                    self.binary, e
+                    self.runtime.binary(), e
                 ))
             })?;
         Ok(output.status.success() && !output.stdout.is_empty())
     }
 
     async fn network_create(&self, name: &str, driver: &str, internal: bool) -> Result<()> {
-        let mut cmd = tokio::process::Command::new(&self.binary);
+        let mut cmd = self.command();
         cmd.args(["network", "create", "--driver", driver]);
         if internal {
             cmd.args(["--internal"]);
@@ -267,53 +306,53 @@ impl ContainerRuntimeCli for RealContainerRuntimeCli {
         let status = cmd.status().await.map_err(|e| {
             HostctlError::io_error(format!(
                 "Failed to run {} network create: {}",
-                self.binary, e
+                self.runtime.binary(), e
             ))
         })?;
         if !status.success() {
             return Err(HostctlError::io_error(format!(
                 "{} network create {} failed (exit {})",
-                self.binary, name, status
+                self.runtime.binary(), name, status
             )));
         }
         Ok(())
     }
 
     async fn network_remove(&self, name: &str) -> Result<()> {
-        let status = tokio::process::Command::new(&self.binary)
+        let status = self.command()
             .args(["network", "rm", name])
             .status()
             .await
             .map_err(|e| {
                 HostctlError::io_error(format!(
                     "Failed to run {} network rm: {}",
-                    self.binary, e
+                    self.runtime.binary(), e
                 ))
             })?;
         if !status.success() {
             return Err(HostctlError::io_error(format!(
                 "{} network rm {} failed (exit {})",
-                self.binary, name, status
+                self.runtime.binary(), name, status
             )));
         }
         Ok(())
     }
 
     async fn network_list(&self) -> Result<Vec<ContainerRuntimeNetwork>> {
-        let output = tokio::process::Command::new(&self.binary)
+        let output = self.command()
             .args(["network", "ls", "--format", "json"])
             .output()
             .await
             .map_err(|e| {
                 HostctlError::io_error(format!(
                     "Failed to run {} network ls: {}",
-                    self.binary, e
+                    self.runtime.binary(), e
                 ))
             })?;
         if !output.status.success() {
             return Err(HostctlError::io_error(format!(
                 "{} network ls failed (exit {})",
-                self.binary, output.status
+                self.runtime.binary(), output.status
             )));
         }
         let networks: Vec<RuntimeNetworkRaw> = parse_json_or_ndjson(&output.stdout);
@@ -322,40 +361,40 @@ impl ContainerRuntimeCli for RealContainerRuntimeCli {
 
     async fn image_exists(&self, image: &str) -> Result<bool> {
         let filter = format!("reference={image}");
-        let output = tokio::process::Command::new(&self.binary)
+        let output = self.command()
             .args(["images", "--filter", &filter, "--format", "json"])
             .output()
             .await
             .map_err(|e| {
-                HostctlError::io_error(format!("Failed to run {} images: {}", self.binary, e))
+                HostctlError::io_error(format!("Failed to run {} images: {}", self.runtime.binary(), e))
             })?;
         Ok(output.status.success() && !output.stdout.is_empty())
     }
 
     async fn image_pull(&self, image: &str) -> Result<()> {
-        let status = tokio::process::Command::new(&self.binary)
+        let status = self.command()
             .args(["pull", image])
             .status()
             .await
             .map_err(|e| {
-                HostctlError::io_error(format!("Failed to run {} pull: {}", self.binary, e))
+                HostctlError::io_error(format!("Failed to run {} pull: {}", self.runtime.binary(), e))
             })?;
         if !status.success() {
             return Err(HostctlError::io_error(format!(
                 "{} pull {} failed (exit {})",
-                self.binary, image, status
+                self.runtime.binary(), image, status
             )));
         }
         Ok(())
     }
 
     async fn container_inspect(&self, name: &str) -> Result<Option<ContainerInfo>> {
-        let output = tokio::process::Command::new(&self.binary)
-            .args(["inspect", "--format", "json", name])
+        let output = self.command()
+            .args(["inspect", name])
             .output()
             .await
             .map_err(|e| {
-                HostctlError::io_error(format!("Failed to run {} inspect: {}", self.binary, e))
+                HostctlError::io_error(format!("Failed to run {} inspect: {}", self.runtime.binary(), e))
             })?;
         if !output.status.success() {
             return Ok(None);
@@ -367,19 +406,19 @@ impl ContainerRuntimeCli for RealContainerRuntimeCli {
             Some(raw) => Ok(Some(raw.into())),
             None => Err(HostctlError::validation(format!(
                 "Failed to parse {} inspect output",
-                self.binary
+                self.runtime.binary()
             ))),
         }
     }
 
     async fn container_health(&self, name: &str, cmd: &[String]) -> Result<HealthStatus> {
-        let status = tokio::process::Command::new(&self.binary)
+        let status = self.command()
             .args(["exec", name])
             .args(cmd)
             .status()
             .await
             .map_err(|e| {
-                HostctlError::io_error(format!("Failed to run {} exec: {}", self.binary, e))
+                HostctlError::io_error(format!("Failed to run {} exec: {}", self.runtime.binary(), e))
             })?;
         Ok(if status.success() {
             HealthStatus::Healthy
@@ -389,17 +428,17 @@ impl ContainerRuntimeCli for RealContainerRuntimeCli {
     }
 
     async fn container_remove(&self, name: &str) -> Result<()> {
-        let status = tokio::process::Command::new(&self.binary)
+        let status = self.command()
             .args(["rm", "-f", name])
             .status()
             .await
             .map_err(|e| {
-                HostctlError::io_error(format!("Failed to run {} rm: {}", self.binary, e))
+                HostctlError::io_error(format!("Failed to run {} rm: {}", self.runtime.binary(), e))
             })?;
         if !status.success() {
             return Err(HostctlError::io_error(format!(
                 "{} rm {} failed (exit {})",
-                self.binary, name, status
+                self.runtime.binary(), name, status
             )));
         }
         Ok(())
@@ -412,7 +451,7 @@ pub fn runtime_cli(runtime: &Runtime) -> Box<dyn ContainerRuntimeCli> {
 }
 
 /// Parse either a JSON array or newline-delimited JSON (Docker `--format json`).
-fn parse_json_or_ndjson<T: DeserializeOwned>(bytes: &[u8]) -> Vec<T> {
+pub(crate) fn parse_json_or_ndjson<T: DeserializeOwned>(bytes: &[u8]) -> Vec<T> {
     if let Ok(items) = serde_json::from_slice::<Vec<T>>(bytes) {
         return items;
     }
@@ -440,6 +479,12 @@ impl RealSystemdUserCli {
     }
 }
 
+impl Default for RealSystemdUserCli {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 #[async_trait::async_trait]
 impl SystemdUserCli for RealSystemdUserCli {
     async fn daemon_reload(&self) -> Result<()> {
@@ -447,7 +492,9 @@ impl SystemdUserCli for RealSystemdUserCli {
             .args(["--user", "daemon-reload"])
             .status()
             .await
-            .map_err(|e| HostctlError::io_error(format!("Failed to run systemctl daemon-reload: {}", e)))?;
+            .map_err(|e| {
+                HostctlError::io_error(format!("Failed to run systemctl daemon-reload: {}", e))
+            })?;
         if !status.success() {
             return Err(HostctlError::io_error(format!(
                 "systemctl --user daemon-reload failed (exit {})",
@@ -462,7 +509,9 @@ impl SystemdUserCli for RealSystemdUserCli {
             .args(["--user", "start", unit])
             .status()
             .await
-            .map_err(|e| HostctlError::io_error(format!("Failed to run systemctl start: {}", e)))?;
+            .map_err(|e| {
+                HostctlError::io_error(format!("Failed to run systemctl start: {}", e))
+            })?;
         if !status.success() {
             return Err(HostctlError::io_error(format!(
                 "systemctl --user start {} failed (exit {})",
@@ -477,7 +526,9 @@ impl SystemdUserCli for RealSystemdUserCli {
             .args(["--user", "stop", unit])
             .status()
             .await
-            .map_err(|e| HostctlError::io_error(format!("Failed to run systemctl stop: {}", e)))?;
+            .map_err(|e| {
+                HostctlError::io_error(format!("Failed to run systemctl stop: {}", e))
+            })?;
         if !status.success() {
             return Err(HostctlError::io_error(format!(
                 "systemctl --user stop {} failed (exit {})",
@@ -492,7 +543,9 @@ impl SystemdUserCli for RealSystemdUserCli {
             .args(["--user", "restart", unit])
             .status()
             .await
-            .map_err(|e| HostctlError::io_error(format!("Failed to run systemctl restart: {}", e)))?;
+            .map_err(|e| {
+                HostctlError::io_error(format!("Failed to run systemctl restart: {}", e))
+            })?;
         if !status.success() {
             return Err(HostctlError::io_error(format!(
                 "systemctl --user restart {} failed (exit {})",
@@ -507,7 +560,9 @@ impl SystemdUserCli for RealSystemdUserCli {
             .args(["--user", "is-active", unit])
             .output()
             .await
-            .map_err(|e| HostctlError::io_error(format!("Failed to run systemctl is-active: {}", e)))?;
+            .map_err(|e| {
+                HostctlError::io_error(format!("Failed to run systemctl is-active: {}", e))
+            })?;
         Ok(output.status.success())
     }
 
@@ -516,9 +571,15 @@ impl SystemdUserCli for RealSystemdUserCli {
             .args(["--user", "list-unit-files", "--all", "--no-pager"])
             .output()
             .await
-            .map_err(|e| HostctlError::io_error(format!("Failed to run systemctl list-unit-files: {}", e)))?;
+            .map_err(|e| {
+                HostctlError::io_error(format!(
+                    "Failed to run systemctl list-unit-files: {}",
+                    e
+                ))
+            })?;
         let stdout = String::from_utf8_lossy(&output.stdout);
-        Ok(stdout.lines()
+        Ok(stdout
+            .lines()
             .filter(|l| l.starts_with("hostctl-"))
             .map(|l| l.split_whitespace().next().unwrap_or("").to_string())
             .filter(|s| !s.is_empty())
@@ -530,7 +591,9 @@ impl SystemdUserCli for RealSystemdUserCli {
             .args(["--user", "disable", unit])
             .status()
             .await
-            .map_err(|e| HostctlError::io_error(format!("Failed to run systemctl disable: {}", e)))?;
+            .map_err(|e| {
+                HostctlError::io_error(format!("Failed to run systemctl disable: {}", e))
+            })?;
         if !status.success() {
             return Err(HostctlError::io_error(format!(
                 "systemctl --user disable {} failed (exit {})",
@@ -542,7 +605,89 @@ impl SystemdUserCli for RealSystemdUserCli {
 }
 
 // ============================================================================
-// Mock implementations for unit tests (cross-platform, no Podman/systemd needed)
+// Shared blocking / streaming helpers for systemctl and journalctl
+// ============================================================================
+
+/// Run `systemctl --user <args...>` with an explicit argument array (CONST-10).
+pub fn run_systemctl_user(args: &[&str]) -> Result<()> {
+    let output = std::process::Command::new("systemctl")
+        .arg("--user")
+        .args(args)
+        .output()
+        .map_err(|e| {
+            HostctlError::io_error(format!(
+                "Failed to run systemctl --user {}: {}",
+                args.join(" "),
+                e
+            ))
+        })?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stderr = stderr.trim();
+        return Err(HostctlError::io_error(if stderr.is_empty() {
+            format!("systemctl --user {} failed (exit {})", args.join(" "), output.status)
+        } else {
+            format!(
+                "systemctl --user {} failed: {}",
+                args.join(" "),
+                stderr
+            )
+        }));
+    }
+    Ok(())
+}
+
+/// Apply a start/stop/restart action to a user systemd unit.
+pub fn systemctl_user_action(action: &str, unit: &str) -> Result<()> {
+    if !matches!(action, "start" | "stop" | "restart") {
+        return Err(HostctlError::validation(format!(
+            "Unsupported systemd unit action: {}",
+            action
+        )));
+    }
+    run_systemctl_user(&[action, unit])
+}
+
+/// Return the textual `systemctl --user is-active` status for a unit.
+pub fn systemd_unit_status(unit: &str) -> String {
+    match std::process::Command::new("systemctl")
+        .args(["--user", "is-active", unit])
+        .output()
+    {
+        Ok(output) => {
+            let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
+            if text.is_empty() {
+                if output.status.success() {
+                    "active".to_string()
+                } else {
+                    "inactive".to_string()
+                }
+            } else {
+                text
+            }
+        }
+        Err(_) => "unknown".to_string(),
+    }
+}
+
+/// Build a `journalctl --user -u <unit> -f -n <lines> -o cat` command.
+pub fn journalctl_follow_command(unit: &str, lines: usize) -> tokio::process::Command {
+    let mut cmd = tokio::process::Command::new("journalctl");
+    cmd.args([
+        "--user",
+        "-u",
+        unit,
+        "-f",
+        "-n",
+        &lines.to_string(),
+        "-o",
+        "cat",
+    ]);
+    cmd
+}
+
+// ============================================================================
+// Mock implementations for unit tests (cross-platform, no runtime/systemd needed)
 // ============================================================================
 
 /// In-memory mock `ContainerRuntimeCli`. Callers pre-populate state and assert call counts.
@@ -591,17 +736,26 @@ impl ContainerRuntimeCli for MockContainerRuntimeCli {
     }
 
     async fn network_create(&self, name: &str, driver: &str, internal: bool) -> Result<()> {
-        self.network_create_calls.lock().unwrap().push((name.to_string(), driver.to_string(), internal));
-        self.networks.lock().unwrap().insert(name.to_string(), ContainerRuntimeNetwork {
-            name: name.to_string(),
-            driver: driver.to_string(),
-            internal,
-        });
+        self.network_create_calls
+            .lock()
+            .unwrap()
+            .push((name.to_string(), driver.to_string(), internal));
+        self.networks.lock().unwrap().insert(
+            name.to_string(),
+            ContainerRuntimeNetwork {
+                name: name.to_string(),
+                driver: driver.to_string(),
+                internal,
+            },
+        );
         Ok(())
     }
 
     async fn network_remove(&self, name: &str) -> Result<()> {
-        self.network_remove_calls.lock().unwrap().push(name.to_string());
+        self.network_remove_calls
+            .lock()
+            .unwrap()
+            .push(name.to_string());
         self.networks.lock().unwrap().remove(name);
         Ok(())
     }
@@ -611,11 +765,20 @@ impl ContainerRuntimeCli for MockContainerRuntimeCli {
     }
 
     async fn image_exists(&self, image: &str) -> Result<bool> {
-        Ok(self.images.lock().unwrap().get(image).copied().unwrap_or(false))
+        Ok(self
+            .images
+            .lock()
+            .unwrap()
+            .get(image)
+            .copied()
+            .unwrap_or(false))
     }
 
     async fn image_pull(&self, image: &str) -> Result<()> {
-        self.image_pull_calls.lock().unwrap().push(image.to_string());
+        self.image_pull_calls
+            .lock()
+            .unwrap()
+            .push(image.to_string());
         self.images.lock().unwrap().insert(image.to_string(), true);
         Ok(())
     }
@@ -629,7 +792,10 @@ impl ContainerRuntimeCli for MockContainerRuntimeCli {
     }
 
     async fn container_remove(&self, name: &str) -> Result<()> {
-        self.container_remove_calls.lock().unwrap().push(name.to_string());
+        self.container_remove_calls
+            .lock()
+            .unwrap()
+            .push(name.to_string());
         self.containers.lock().unwrap().remove(name);
         Ok(())
     }
@@ -657,17 +823,29 @@ impl MockSystemdUserCli {
 
     pub fn assert_start(&self, unit: &str) {
         let calls = self.start_calls.lock().unwrap();
-        assert!(calls.iter().any(|u| u == unit), "expected systemctl start {}", unit);
+        assert!(
+            calls.iter().any(|u| u == unit),
+            "expected systemctl start {}",
+            unit
+        );
     }
 
     pub fn assert_stop(&self, unit: &str) {
         let calls = self.stop_calls.lock().unwrap();
-        assert!(calls.iter().any(|u| u == unit), "expected systemctl stop {}", unit);
+        assert!(
+            calls.iter().any(|u| u == unit),
+            "expected systemctl stop {}",
+            unit
+        );
     }
 
     pub fn assert_restart(&self, unit: &str) {
         let calls = self.restart_calls.lock().unwrap();
-        assert!(calls.iter().any(|u| u == unit), "expected systemctl restart {}", unit);
+        assert!(
+            calls.iter().any(|u| u == unit),
+            "expected systemctl restart {}",
+            unit
+        );
     }
 }
 
@@ -701,7 +879,14 @@ impl SystemdUserCli for MockSystemdUserCli {
     }
 
     async fn unit_list_managed(&self) -> Result<Vec<String>> {
-        Ok(self.units.lock().unwrap().keys().cloned().filter(|k| k.starts_with("hostctl-")).collect())
+        Ok(self
+            .units
+            .lock()
+            .unwrap()
+            .keys()
+            .cloned()
+            .filter(|k| k.starts_with("hostctl-"))
+            .collect())
     }
 
     async fn unit_disable(&self, unit: &str) -> Result<()> {
@@ -718,8 +903,14 @@ pub struct RuntimeServices {
 }
 
 impl RuntimeServices {
-    pub fn new(container_runtime: Box<dyn ContainerRuntimeCli>, systemd: Box<dyn SystemdUserCli>) -> Self {
-        Self { container_runtime, systemd }
+    pub fn new(
+        container_runtime: Box<dyn ContainerRuntimeCli>,
+        systemd: Box<dyn SystemdUserCli>,
+    ) -> Self {
+        Self {
+            container_runtime,
+            systemd,
+        }
     }
 }
 
@@ -864,5 +1055,22 @@ mod tests {
         assert_eq!(from_lines.len(), 2);
         assert!(!from_lines[0].internal);
         assert!(from_lines[1].internal);
+    }
+
+    #[test]
+    fn test_real_cli_uses_configured_binary() {
+        assert_eq!(RealContainerRuntimeCli::podman().binary(), "podman");
+        assert_eq!(RealContainerRuntimeCli::docker().binary(), "docker");
+        let custom = RealContainerRuntimeCli::new(&Runtime {
+            kind: RuntimeKind::Docker,
+            binary: "/usr/local/bin/docker".to_string(),
+        });
+        assert_eq!(custom.binary(), "/usr/local/bin/docker");
+    }
+
+    #[test]
+    fn test_systemctl_user_action_rejects_unknown_action() {
+        assert!(systemctl_user_action("disable", "hostctl-svc-api.service").is_err());
+        assert!(systemctl_user_action("; rm -rf /", "x").is_err());
     }
 }

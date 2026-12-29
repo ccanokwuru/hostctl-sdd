@@ -15,8 +15,8 @@
 use sha2::{Digest, Sha256};
 
 use crate::core::config::HostConfig;
+use crate::manifest::{DatabaseEngine, WebServiceManifest};
 use crate::runtime::Runtime;
-use crate::manifest::{DatabaseEngine, NetworkAttachment, WebServiceManifest};
 
 /// Managed marker header required on every hostctl-generated systemd unit.
 pub const MANAGED_HEADER: &str = "# Managed by hostctl - DO NOT EDIT";
@@ -50,7 +50,7 @@ pub fn runtime_network_name(name: &str) -> String {
 
 /// Rootless Docker needs the user socket path; Podman rootless discovers its
 /// socket automatically.
-fn runtime_env_lines(runtime: &Runtime) -> Vec<String> {
+pub(crate) fn runtime_env_lines(runtime: &Runtime) -> Vec<String> {
     if runtime.is_docker() {
         vec!["Environment=DOCKER_HOST=unix://%t/docker.sock".to_string()]
     } else {
@@ -98,8 +98,13 @@ pub fn render_caddy_service_unit(
     let data_caddy_mount = format!("-v {}/@data/caddy:/data:Z", root.display());
     let caddy_config_mount = format!("-v {}/@data/caddy-config:/config:Z", root.display());
 
+    let public_ui_host = if host.ui.public_exposure.enabled {
+        " --add-host host.containers.internal:host-gateway"
+    } else {
+        ""
+    };
     let run_cmd = format!(
-        "{binary} run --name hostctl-caddy --network {} --network-alias caddy -p 80:80 -p 443:443 -p 443:443/udp -e ACME_EMAIL={acme_email} {statics_mount} {caddyfile_mount} {generated_mount} {data_caddy_mount} {caddy_config_mount} --memory {memory} {caddy_image}",
+        "{binary} run --name hostctl-caddy --network {} --network-alias caddy -p 80:80 -p 443:443 -p 443:443/udp -e ACME_EMAIL={acme_email}{public_ui_host} {statics_mount} {caddyfile_mount} {generated_mount} {data_caddy_mount} {caddy_config_mount} --memory {memory} {caddy_image}",
         runtime_network_name("public-web"),
     );
 
@@ -126,7 +131,7 @@ pub fn render_caddy_service_unit(
 
 /// --- Web service container as native systemd service ---
 
-/// Render a native systemd service unit for a web service (SPEC-03 §2.3).
+/// Render a native systemd service unit for a web service (SPEC-03 section 2.3).
 pub fn render_service_service_unit(
     svc: &WebServiceManifest,
     root: &std::path::Path,
@@ -289,7 +294,7 @@ pub fn render_database_service_unit(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::manifest::{AppConfig, AppType};
+    use crate::manifest::{AppConfig, AppType, NetworkAttachment};
 
     #[test]
     fn test_compute_content_hash_is_deterministic() {

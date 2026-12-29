@@ -9,7 +9,7 @@ Maps every Constitutional invariant and Specification to its Phase and Verificat
 | `CONST-03`, `SPEC-10` | Zero Node/pnpm on VPS; Turborepo + `pnpm deploy` in CI | Phase 0, 6 | `install-vps.sh` + GH Actions workflow |
 | `CONST-04`, `ADR-003`, `SPEC-08.R3..R4` | Single Rust binary with embedded SSR + HTMX + Alpine CSP | Phase 5, 6 | `cargo build --release` single artifact |
 | `CONST-05`, `SPEC-01`, `SPEC-02` | Manifests authoritative; derived `registry.json`; conflict checks | Phase 1 | Tier 1 schema & conflict unit tests |
-| `CONST-06`, `ADR-004`, `ADR-007`, `SPEC-03` | Runtime-agnostic systemd units + `systemctl --user` own containers (Podman or Docker); minimal restart diff | Phase 2 | Tier 2 golden files (Podman + Docker) + Tier 3 runtime test |
+| `CONST-06`, `ADR-004`, `ADR-007`, `SPEC-03` | Native runtime systemd units + `systemd --user` owns containers; minimal restart diff | Phase 2 | Tier 2 golden files (Podman & Docker) + Tier 3 runtime test |
 | `CONST-07`, `SPEC-03.R5..R6` | Reconciliation + health checks + auto-rollback | Phase 2, 3 | Tier 1 rollback exit-code `5` test |
 | `CONST-08`, `ADR-005`, `SPEC-04` | Structured Caddy DSL only; `caddy validate` + atomic swap + reload | Phase 3 | Tier 2 golden files + Tier 3 `caddy validate` |
 | `CONST-09`, `CONST-10` | Never exec app scripts; arg-array process calls only | Phase 1–6 | Code review + unit tests |

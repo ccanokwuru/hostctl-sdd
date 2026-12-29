@@ -1,0 +1,3 @@
+# Golden snapshot fixtures must keep LF line endings on every platform so
+# include_str! comparisons against rendered (LF) output are deterministic.
+tests/golden/** text eol=lf

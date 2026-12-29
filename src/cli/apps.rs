@@ -1,9 +1,12 @@
 //! Apps commands: scan, list, status, deploy, rollback, remove, start, stop, restart, logs
 
+use std::path::{Path, PathBuf};
+
 use clap::{Args, Subcommand};
 
 use crate::core::context::HostContext;
 use crate::core::errors::{HostctlError, Result};
+use crate::deploy::StaticDeployer;
 use crate::discovery::{validate_conflicts, DiscoveryManager};
 use crate::networking::ports::load_ports;
 use crate::registry::{build_registry, load_registry, registry_path, write_registry};
@@ -81,9 +84,13 @@ pub struct DeployArgs {
     #[arg(value_name = "NAME")]
     pub name: String,
 
-    /// Release tag/version (for services: image tag; for static: release dir name)
-    #[arg(long, value_name = "TAG")]
+    /// Release tag/version (services: image tag; static: release id suffix)
+    #[arg(long, value_name = "TAG", visible_alias = "release")]
     pub tag: Option<String>,
+
+    /// Static bundle source directory or archive (.tar.gz/.tgz/.tar/.zip)
+    #[arg(long, value_name = "PATH")]
+    pub from: Option<PathBuf>,
 
     /// Force deploy even if health checks fail
     #[arg(long)]
@@ -98,7 +105,7 @@ pub struct RollbackArgs {
     pub name: String,
 
     /// Target release (default: previous)
-    #[arg(long, value_name = "RELEASE")]
+    #[arg(long = "to", visible_alias = "target", value_name = "RELEASE")]
     pub target: Option<String>,
 }
 
@@ -345,36 +352,113 @@ fn status_cmd(args: StatusArgs, global: crate::cli::GlobalFlags) -> Result<()> {
     ))
 }
 
+fn refresh_registry(root: &Path) -> Result<()> {
+    let discovered = DiscoveryManager::scan(root)?;
+    let ports = load_ports(root)?;
+    validate_conflicts(&discovered, ports.as_ref())?;
+    let registry = build_registry(root, &discovered, ports.as_ref())?;
+    write_registry(root, &registry)
+}
+
 /// Deploy app
 fn deploy_cmd(args: DeployArgs, global: crate::cli::GlobalFlags) -> Result<()> {
-    let ctx = crate::core::context::HostContext::new(
-        global.root.as_deref(),
-        global.lock_timeout,
-    )?;
+    let ctx = HostContext::new(global.root.as_deref(), global.lock_timeout)?;
 
-    if !global.json {
-        println!("Deploying app '{}'...", args.name);
+    let Some(from) = args.from.as_deref() else {
+        let static_manifest = ctx.static_app_dir(&args.name).join("app.json");
+        let service_manifest = ctx.web_service_dir(&args.name).join("app.json");
+        if static_manifest.is_file() {
+            return Err(HostctlError::validation(format!(
+                "Static app '{}' requires --from <directory|archive>",
+                args.name
+            )));
+        }
+        if service_manifest.is_file() {
+            return Err(HostctlError::Unsupported(
+                "Service image deploy is not yet implemented (Phase 2)".to_string(),
+            ));
+        }
+        return Err(HostctlError::not_found(format!(
+            "App '{}' not found under @statics or @web-services",
+            args.name
+        )));
+    };
+
+    if args.force {
+        // Static deploys have no health gate; --force is accepted for service parity.
     }
 
-    Err(HostctlError::Unsupported(
-        "Deploy not yet implemented (Phase 2)".to_string(),
-    ))
+    let result = StaticDeployer::deploy(
+        &ctx.root,
+        &args.name,
+        from,
+        args.tag.as_deref(),
+        &ctx.config,
+        global.dry_run,
+    )?;
+
+    if !result.dry_run {
+        refresh_registry(&ctx.root)?;
+    }
+
+    if global.json {
+        println!("{}", serde_json::to_string_pretty(&result)?);
+    } else if result.dry_run {
+        println!(
+            "DRY RUN: would deploy static app '{}' release '{}' (previous: {})",
+            result.app,
+            result.release,
+            result.previous.as_deref().unwrap_or("none")
+        );
+    } else {
+        println!(
+            "Deployed static app '{}' release '{}' (previous: {})",
+            result.app,
+            result.release,
+            result.previous.as_deref().unwrap_or("none")
+        );
+        if !result.pruned.is_empty() {
+            println!("Pruned {} old release(s): {}", result.pruned.len(), result.pruned.join(", "));
+        }
+    }
+
+    Ok(())
 }
 
 /// Rollback app
 fn rollback_cmd(args: RollbackArgs, global: crate::cli::GlobalFlags) -> Result<()> {
-    let ctx = crate::core::context::HostContext::new(
-        global.root.as_deref(),
-        global.lock_timeout,
+    let ctx = HostContext::new(global.root.as_deref(), global.lock_timeout)?;
+
+    let result = StaticDeployer::rollback_with_options(
+        &ctx.root,
+        &args.name,
+        args.target.as_deref(),
+        global.dry_run,
     )?;
 
-    if !global.json {
-        println!("Rolling back app '{}'...", args.name);
+    if !global.dry_run {
+        refresh_registry(&ctx.root)?;
     }
 
-    Err(HostctlError::Unsupported(
-        "Rollback not yet implemented (Phase 2)".to_string(),
-    ))
+    if global.json {
+        println!("{}", serde_json::to_string_pretty(&result)?);
+    } else if global.dry_run {
+        println!(
+            "DRY RUN: would roll back static app '{}' from '{}' to '{}'",
+            result.app,
+            result.previous.as_deref().unwrap_or("none"),
+            result.current
+        );
+    } else {
+        println!(
+            "Rolled back static app '{}' to release '{}' (previous: {})",
+            result.app,
+            result.current,
+            result.previous.as_deref().unwrap_or("none")
+        );
+    }
+
+    Ok(())
 }
 
 /// Remove app

@@ -1,0 +1,57 @@
+{% extends "base.html" %}
+{% block title %}New app · hostctl{% endblock %}
+{% block content %}
+<h1>New app</h1>
+{% if let Some(err) = error %}
+  <div class="alert error">{{ err }}</div>
+{% endif %}
+<div class="panel">
+  <form method="post" action="/apps">
+    <input type="hidden" name="_csrf" value="{{ layout.csrf }}">
+    <div class="grid two">
+      <div class="stack">
+        <label>Type
+          <select name="app_type">
+            <option value="static" {% if kind == "static" %}selected{% endif %}>Static app</option>
+            <option value="service" {% if kind == "service" %}selected{% endif %}>Web service</option>
+          </select>
+        </label>
+        <label>Name
+          <input type="text" name="name" value="{{ name }}" placeholder="my-app" required>
+        </label>
+        <label>Domains (comma-separated; empty allowed for private services)
+          <input type="text" name="domains" value="{{ domains }}" placeholder="app.example.com">
+        </label>
+        <label>Deployment env (optional, stored mode 0600)
+          <textarea name="env" placeholder="KEY=value"></textarea>
+        </label>
+      </div>
+      <div class="stack">
+        <h3>Static options</h3>
+        <label>Root
+          <input type="text" name="root" value="{{ root }}">
+        </label>
+        <label>Index
+          <input type="text" name="index" value="{{ index }}">
+        </label>
+        <label><input type="checkbox" name="spa" value="true" style="width:auto; display:inline;"> SPA fallback</label>
+        <label><input type="checkbox" name="compression" value="true" checked style="width:auto; display:inline;"> Compression</label>
+        <h3>Service options</h3>
+        <label>Container image
+          <input type="text" name="image" value="{{ image }}" placeholder="docker.io/library/nginx:alpine">
+        </label>
+        <label>Internal port
+          <input type="number" name="internal_port" value="{{ internal_port }}" min="1" max="65535">
+        </label>
+        <label>Health path
+          <input type="text" name="health_path" value="{{ health_path }}">
+        </label>
+      </div>
+    </div>
+    <div class="actions">
+      <button type="submit" class="primary">Create app</button>
+      <a class="btn" href="/apps">Cancel</a>
+    </div>
+  </form>
+</div>
+{% endblock %}

@@ -129,7 +129,7 @@ Default root is `/opt/host` (owned by the rootless `deploy` user) or `$HOME/host
 │
 ├── @units/                          # Generated systemd user unit staging mirror installed to ~/.config/systemd/user/
 │   ├── networks/                    # hostctl-net-<name>.service
-│   ├── volumes/                     # hostctl-vol-<name>.service
+│   ├── volumes/                     # reserved for runtime volume units
 │   └── services/                    # hostctl-caddy.service, hostctl-svc-<name>.service, hostctl-db-<engine>.service
 │
 └── bin/

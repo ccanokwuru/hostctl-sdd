@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::core::errors::{HostctlError, Result};
 use crate::core::fs::{read_file_string, write_atomic};
-use crate::runtime::{RuntimeConfig, RuntimeKind};
+use crate::runtime::RuntimeConfig;
 
 pub use crate::manifest::*;
 
@@ -79,9 +79,32 @@ pub struct HostConfig {
     #[serde(default = "default_max_upload_mb")]
     pub max_upload_mb: u32,
 
+    /// Optional global database backup overrides (SPEC-06.R9/R10).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backup: Option<HostBackupConfig>,
+
     /// Web UI configuration.
     #[serde(default)]
     pub ui: UiConfig,
+}
+
+/// Optional host-level backup overrides applied on top of engine manifests.
+///
+/// All fields are optional so `@config/host.json` may configure only
+/// `retentionDays` or only `externalHook`. The executable referenced by
+/// `externalHook` must be an absolute path outside `@statics/*` and
+/// `@web-services/*` (SPEC-06.R9, CONST-09).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HostBackupConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schedule_cron: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retention_days: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external_hook: Option<String>,
 }
 
 fn default_caddy_image() -> String {
@@ -185,6 +208,7 @@ impl Default for HostConfig {
             release_retention: default_release_retention(),
             static_retention: default_static_retention(),
             max_upload_mb: default_max_upload_mb(),
+            backup: None,
             ui: UiConfig::default(),
         }
     }
@@ -242,7 +266,7 @@ impl HostConfig {
             }
             if !binary
                 .chars()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '/' | '-' | '\\'))
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '/' | '-'))
             {
                 return Err(HostctlError::validation(format!(
                     "runtime.binary contains invalid characters: {}",
@@ -250,7 +274,30 @@ impl HostConfig {
                 )));
             }
         }
-
+        if let Some(backup) = &self.backup {
+            if let Some(days) = backup.retention_days {
+                if !(1..=365).contains(&days) {
+                    return Err(HostctlError::validation(
+                        "backup.retentionDays must be between 1 and 365".to_string(),
+                    ));
+                }
+            }
+            if let Some(cron) = &backup.schedule_cron {
+                if cron.split_whitespace().count() != 5 {
+                    return Err(HostctlError::validation(format!(
+                        "backup.scheduleCron '{}' must contain 5 fields",
+                        cron
+                    )));
+                }
+            }
+            if let Some(hook) = &backup.external_hook {
+                if hook.trim().is_empty() {
+                    return Err(HostctlError::validation(
+                        "backup.externalHook must not be empty".to_string(),
+                    ));
+                }
+            }
+        }
         self.ui.validate()?;
 
         Ok(())
@@ -387,6 +434,7 @@ pub fn ensure_host_config(root: &Path, email: Option<String>) -> Result<HostConf
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::runtime::RuntimeKind;
     use tempfile::TempDir;
 
     #[test]

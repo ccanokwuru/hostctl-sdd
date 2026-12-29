@@ -227,11 +227,33 @@ fn replace_file(src: &Path, dst: &Path) -> std::io::Result<()> {
     #[cfg(windows)]
     {
         // std::fs::rename does not replace an existing destination on Windows.
-        if dst.exists() {
-            let _ = fs::remove_file(dst);
+        if let Ok(meta) = fs::symlink_metadata(dst) {
+            let file_type = meta.file_type();
+            if file_type.is_symlink() {
+                if fs::remove_file(dst).is_err() {
+                    let _ = fs::remove_dir(dst);
+                }
+            } else if file_type.is_dir() {
+                let _ = fs::remove_dir_all(dst);
+            } else {
+                let _ = fs::remove_file(dst);
+            }
         }
     }
     fs::rename(src, dst)
+}
+
+/// Atomically rename `src` over `dst`, replacing any existing destination.
+/// Used by the Caddy routing pipeline to swap `routes.caddy.tmp` into place.
+pub fn rename_replace(src: &Path, dst: &Path) -> Result<()> {
+    replace_file(src, dst).map_err(|e| {
+        HostctlError::io_error(format!(
+            "Failed to rename {} -> {}: {}",
+            src.display(),
+            dst.display(),
+            e
+        ))
+    })
 }
 
 /// Read a file with path traversal validation.
@@ -267,11 +289,31 @@ pub fn atomic_symlink(target: &Path, link: &Path) -> Result<()> {
     }
     #[cfg(windows)]
     {
-        if let Err(_) = std::os::windows::fs::symlink_file(target, &temp_path) {
-            // Symlink creation requires privileges on Windows. Fall back to a
-            // copy so development/tests still work on unprivileged accounts.
-            if target.is_file() {
-                std::fs::copy(target, &temp_path).map_err(|e| {
+        // Symlink creation requires privileges/Developer Mode on Windows.
+        // Resolve relative targets against the link's parent and fall back to
+        // copying so directory flip tests work on unprivileged accounts too.
+        let resolved = if target.is_absolute() {
+            target.to_path_buf()
+        } else {
+            link.parent().unwrap_or(Path::new(".")).join(target)
+        };
+        let is_dir = fs::symlink_metadata(&resolved)
+            .map(|m| m.file_type().is_dir())
+            .unwrap_or(false);
+        let linked = if is_dir {
+            std::os::windows::fs::symlink_dir(&resolved, &temp_path).is_ok()
+        } else {
+            std::os::windows::fs::symlink_file(&resolved, &temp_path).is_ok()
+        };
+        if !linked {
+            let _ = fs::remove_file(&temp_path);
+            let _ = fs::remove_dir_all(&temp_path);
+            if is_dir {
+                copy_dir_recursive(&resolved, &temp_path).map_err(|e| {
+                    HostctlError::io_error(format!("Failed to copy link target directory: {}", e))
+                })?;
+            } else if resolved.is_file() {
+                std::fs::copy(&resolved, &temp_path).map_err(|e| {
                     HostctlError::io_error(format!("Failed to copy link target: {}", e))
                 })?;
             } else {
@@ -288,6 +330,22 @@ pub fn atomic_symlink(target: &Path, link: &Path) -> Result<()> {
         HostctlError::io_error(format!("Failed to rename temp symlink: {}", e))
     })?;
 
+    Ok(())
+}
+
+#[cfg(windows)]
+fn copy_dir_recursive(src: &Path, dst: &Path) -> std::io::Result<()> {
+    fs::create_dir_all(dst)?;
+    for entry in fs::read_dir(src)? {
+        let entry = entry?;
+        let file_type = entry.file_type()?;
+        let target = dst.join(entry.file_name());
+        if file_type.is_dir() {
+            copy_dir_recursive(&entry.path(), &target)?;
+        } else if file_type.is_file() {
+            fs::copy(entry.path(), target)?;
+        }
+    }
     Ok(())
 }
 

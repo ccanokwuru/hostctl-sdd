@@ -123,7 +123,7 @@ check_ubuntu() {
 install_packages() {
     log "Installing required packages..."
 
-    # Install OCI runtime backend (podman default, docker optional)
+    # Install OCI runtime backend (Podman default, Docker optional)
     # The runtime can be changed via host.json runtime.kind after init
     apt-get update
     apt-get install -y \
@@ -142,7 +142,7 @@ install_packages() {
         iptables \
         net-tools
 
-    success "Packages installed (Podman default; Docker optional via runtime.kind config)"
+    success "Packages installed (Podman default; rootless Docker optional via runtime.kind)"
 }
 
 # Create deploy user

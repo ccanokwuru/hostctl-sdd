@@ -1,478 +1,285 @@
-//! Golden-file snapshot tests for runtime-agnostic systemd units
-//!
-//! Tests that verify deterministic output for both Podman (default) and Docker runtimes.
-//! Run with: cargo test --test snapshots
+//! Golden-file snapshot tests for deterministic Caddy route generation
+//! (Phase 3 Verification Gate, SPEC-04, ADR-005) and runtime-agnostic systemd
+//! unit rendering for both Podman and Docker (SPEC-03, ADR-004, ADR-007).
+
+use std::path::Path;
 
 use hostctl::core::config::HostConfig;
-use hostctl::manifest::{
-    AppConfig, AppType, DatabaseEngine, HealthConfig, NetworkAttachment,
-    ResourceLimits, WebServiceManifest,
-};
+use hostctl::database::units::{render_database_service_unit, render_network_unit};
+use hostctl::database::timer::{render_backup_service, render_backup_timer};
+use hostctl::database::{mariadb, postgres};
+use hostctl::manifest::{StaticAppManifest, WebServiceManifest};
+use hostctl::routing::RoutingGenerator;
 use hostctl::runtime::Runtime;
-use hostctl::units::renderer::{render_network_unit, render_caddy_service_unit, render_service_service_unit, render_database_service_unit};
-use std::path::Path;
-use std::fs;
+use hostctl::units::renderer::{render_caddy_service_unit, render_service_service_unit};
 
-fn assert_contains_content_hash(output: &str) -> String {
-    // Extract the SHA256 hash from the output
-    let lines: Vec<&str> = output.lines().collect();
-    for line in &lines {
-        if line.starts_with("# hostctl-sha256:") {
-            return line.trim_start_matches("# hostctl-sha256: ").to_string();
-        }
-    }
-    panic!("Output does not contain SHA256 hash header");
+fn parse_static(value: serde_json::Value) -> StaticAppManifest {
+    let manifest: StaticAppManifest = serde_json::from_value(value).unwrap();
+    manifest.validate_syntax().unwrap();
+    manifest
 }
 
-// ============================================================================
-// Network Unit Snapshot Tests
-// ============================================================================
+fn parse_service(value: serde_json::Value) -> WebServiceManifest {
+    let manifest: WebServiceManifest = serde_json::from_value(value).unwrap();
+    manifest.validate_syntax().unwrap();
+    manifest
+}
+
+fn compile(statics: Vec<StaticAppManifest>, services: Vec<WebServiceManifest>) -> String {
+    RoutingGenerator::compile(&statics, &services, &HostConfig::default()).unwrap()
+}
 
 #[test]
-fn snapshot_network_unit_podman() {
+fn golden_spa_with_api_subpath() {
+    let app = parse_static(serde_json::json!({
+        "schemaVersion": 1,
+        "name": "app",
+        "type": "static",
+        "enabled": true,
+        "domains": ["app.example.com"],
+        "spa": true,
+        "subpaths": [
+            { "path": "/api/*", "service": "api", "stripPrefix": false, "websocket": true }
+        ]
+    }));
+    let api = parse_service(serde_json::json!({
+        "schemaVersion": 1,
+        "name": "api",
+        "type": "service",
+        "enabled": true,
+        "domains": [],
+        "image": "ghcr.io/example/api:1",
+        "internalPort": 3000,
+        "networks": [{ "name": "public-web", "alias": "api" }]
+    }));
+
+    let output = compile(vec![app], vec![api]);
+    assert_eq!(output, include_str!("golden/routes-spa-subpath.caddy"));
+}
+
+#[test]
+fn golden_www_redirect_to_apex() {
+    let site = parse_static(serde_json::json!({
+        "schemaVersion": 1,
+        "name": "site",
+        "type": "static",
+        "enabled": true,
+        "domains": ["example.com", "www.example.com"],
+        "wwwRedirect": "to-apex",
+        "root": "public"
+    }));
+
+    let output = compile(vec![site], vec![]);
+    assert_eq!(output, include_str!("golden/routes-www-redirect.caddy"));
+}
+
+#[test]
+fn golden_multi_domain_service_and_static() {
+    let landing = parse_static(serde_json::json!({
+        "schemaVersion": 1,
+        "name": "landing",
+        "type": "static",
+        "enabled": true,
+        "domains": ["example.com", "example.org"]
+    }));
+    let api = parse_service(serde_json::json!({
+        "schemaVersion": 1,
+        "name": "api",
+        "type": "service",
+        "enabled": true,
+        "domains": ["api.example.com", "api.example.org"],
+        "image": "ghcr.io/example/api:1",
+        "internalPort": 8080,
+        "compression": false,
+        "headers": { "X-Content-Type-Options": "nosniff" },
+        "networks": [{ "name": "public-web", "alias": "api-svc" }]
+    }));
+
+    // Supply manifests in reverse sorted order to prove deterministic sorting.
+    let output = compile(vec![landing], vec![api]);
+    assert_eq!(output, include_str!("golden/routes-multi-domain.caddy"));
+}
+
+#[test]
+fn golden_private_and_disabled_resources_omitted() {
+    let public = parse_static(serde_json::json!({
+        "schemaVersion": 1,
+        "name": "public-site",
+        "type": "static",
+        "enabled": true,
+        "domains": ["public.example.com"]
+    }));
+    let disabled = parse_static(serde_json::json!({
+        "schemaVersion": 1,
+        "name": "off",
+        "type": "static",
+        "enabled": false,
+        "domains": ["off.example.com"]
+    }));
+    let private = parse_service(serde_json::json!({
+        "schemaVersion": 1,
+        "name": "worker",
+        "type": "service",
+        "enabled": true,
+        "domains": [],
+        "image": "ghcr.io/example/worker:1",
+        "internalPort": 4000,
+        "networks": [{ "name": "public-web", "alias": "worker" }]
+    }));
+
+    let output = compile(vec![disabled, public], vec![private]);
+    assert_eq!(output, include_str!("golden/routes-private-omission.caddy"));
+}
+
+#[test]
+fn golden_public_ui_admin_block() {
+    let mut host = HostConfig::default();
+    host.ui.enabled = true;
+    host.ui.listen = "127.0.0.1:9090".to_string();
+    host.ui.public_exposure.enabled = true;
+    host.ui.public_exposure.domain = Some("panel.example.com".to_string());
+    host.ui.public_exposure.allowed_cidrs =
+        vec!["10.0.0.0/8".to_string(), "192.168.0.0/16".to_string()];
+    host.validate().unwrap();
+
+    let output = RoutingGenerator::compile(&[], &[], &host).unwrap();
+    assert_eq!(output, include_str!("golden/routes-ui-public.caddy"));
+}
+
+#[test]
+fn empty_manifest_set_produces_empty_routes() {
+    assert_eq!(compile(vec![], vec![]), "");
+}
+
+#[test]
+fn golden_database_units_are_deterministic_and_internal_only() {
+    let root = Path::new("/opt/host");
     let runtime = Runtime::podman();
-    let unit = render_network_unit("public-web", "bridge", false, &runtime);
-    
-    assert!(unit.starts_with("# Managed by hostctl - DO NOT EDIT"));
-    assert!(unit.contains("# hostctl-sha256:"));
-    assert!(unit.contains("ExecStart=podman network create --driver bridge hostctl-net-public-web"));
-    assert!(!unit.contains("--internal"));
-    
-    let _hash = assert_contains_content_hash(&unit);
+    let pg_unit = render_database_service_unit(&postgres::default_manifest(), root, &runtime).unwrap();
+    assert_eq!(pg_unit, include_str!("golden/db-postgres.service"));
+    assert!(!pg_unit.contains("PublishPort"));
+    assert!(!pg_unit.contains(" -p "));
+    assert!(!pg_unit.contains("public-web"));
+    assert_eq!(
+        pg_unit,
+        render_database_service_unit(&postgres::default_manifest(), root, &runtime).unwrap()
+    );
+    assert!(pg_unit.contains("ExecStart=podman run --name hostctl-db-postgres"));
+    assert!(pg_unit.contains("Wants=hostctl-net-database.service"));
+
+    let maria_unit =
+        render_database_service_unit(&mariadb::default_manifest(), root, &runtime).unwrap();
+    assert_eq!(maria_unit, include_str!("golden/db-mariadb.service"));
+    assert!(!maria_unit.contains("PublishPort"));
+    assert!(!maria_unit.contains(" -p "));
+    assert!(!maria_unit.contains("public-web"));
+    assert!(maria_unit.contains("-v /opt/host/@data/mariadb:/var/lib/mysql:Z"));
 }
 
 #[test]
-fn snapshot_network_unit_podman_internal() {
-    let runtime = Runtime::podman();
-    let unit = render_network_unit("database", "bridge", true, &runtime);
-    
-    assert!(unit.starts_with("# Managed by hostctl - DO NOT EDIT"));
-    assert!(unit.contains("# hostctl-sha256:"));
-    assert!(unit.contains("--internal"));
-    assert!(unit.contains("internal"));
-    
-    let _hash = assert_contains_content_hash(&unit);
-}
-
-#[test]
-fn snapshot_network_unit_docker() {
+fn golden_database_units_are_runtime_agnostic_for_docker() {
+    let root = Path::new("/opt/host");
     let runtime = Runtime::docker();
-    let unit = render_network_unit("public-web", "bridge", false, &runtime);
-    
-    assert!(unit.starts_with("# Managed by hostctl - DO NOT EDIT"));
-    assert!(unit.contains("# hostctl-sha256:"));
-    assert!(unit.contains("ExecStart=docker network create --driver bridge hostctl-net-public-web"));
-    assert!(!unit.contains("--internal"));
-    
-    let _hash = assert_contains_content_hash(&unit);
+    let pg_unit = render_database_service_unit(&postgres::default_manifest(), root, &runtime).unwrap();
+    assert!(pg_unit.contains("Environment=DOCKER_HOST=unix://%t/docker.sock"));
+    assert!(pg_unit.contains("ExecStartPre=docker pull docker.io/library/postgres:17-alpine"));
+    assert!(pg_unit.contains("ExecStart=docker run --name hostctl-db-postgres"));
+    assert!(!pg_unit.contains("podman"));
 }
 
 #[test]
-fn snapshot_network_unit_docker_internal() {
-    let runtime = Runtime::docker();
-    let unit = render_network_unit("database", "bridge", true, &runtime);
-    
-    assert!(unit.starts_with("# Managed by hostctl - DO NOT EDIT"));
-    assert!(unit.contains("# hostctl-sha256:"));
-    assert!(unit.contains("--internal"));
-    assert!(unit.contains("internal"));
-    
-    let _hash = assert_contains_content_hash(&unit);
+fn golden_database_network_and_backup_timer_units() {
+    let network = render_network_unit("database", "bridge", true, &Runtime::podman());
+    assert_eq!(network, include_str!("golden/db-network-database.service"));
+    assert!(network.contains("--internal"));
+    assert!(network.contains("ExecStart=podman network create --driver bridge --internal hostctl-net-database"));
+
+    let manifest = postgres::default_manifest();
+    let timer = render_backup_timer(&manifest).unwrap();
+    assert_eq!(timer, include_str!("golden/db-backup-postgres.timer"));
+    let service = render_backup_service(&manifest, "/usr/local/bin/hostctl");
+    assert_eq!(
+        service,
+        include_str!("golden/db-backup-postgres.service")
+    );
 }
 
-// ============================================================================
-// Caddy Service Unit Snapshot Tests
-// ============================================================================
-
 #[test]
-fn snapshot_caddy_service_unit_podman() {
+fn golden_runtime_units_for_podman_and_docker() {
+    let root = Path::new("/opt/host");
     let host = HostConfig::default();
-    let root = Path::new("/opt/host");
-    let unit = render_caddy_service_unit(&host, root, &Runtime::podman());
-    
-    assert!(unit.starts_with("# Managed by hostctl - DO NOT EDIT"));
-    assert!(unit.contains("# hostctl-sha256:"));
-    assert!(unit.contains("ExecStartPre=podman pull"));
-    assert!(unit.contains("ExecStart=podman run --name hostctl-caddy"));
-    assert!(unit.contains("Restart=always"));
-    assert!(unit.contains("WantedBy=default.target"));
-    
-    // Podman-specific: no DOCKER_HOST env
-    assert!(!unit.contains("DOCKER_HOST"));
-    
-    let _hash = assert_contains_content_hash(&unit);
-}
+    let svc = parse_service(serde_json::json!({
+        "schemaVersion": 1,
+        "name": "api",
+        "type": "service",
+        "enabled": true,
+        "domains": [],
+        "image": "ghcr.io/example/api:1",
+        "internalPort": 3000,
+        "networks": [{ "name": "public-web", "alias": "api" }]
+    }));
 
-#[test]
-fn snapshot_caddy_service_unit_docker() {
-    let host = HostConfig::default();
-    let root = Path::new("/opt/host");
-    let unit = render_caddy_service_unit(&host, root, &Runtime::docker());
-    
-    assert!(unit.starts_with("# Managed by hostctl - DO NOT EDIT"));
-    assert!(unit.contains("# hostctl-sha256:"));
-    assert!(unit.contains("ExecStartPre=docker pull"));
-    assert!(unit.contains("ExecStart=docker run --name hostctl-caddy"));
-    assert!(unit.contains("Environment=DOCKER_HOST=unix://%t/docker.sock"));
-    
-    let _hash = assert_contains_content_hash(&unit);
-}
-
-// ============================================================================
-// Web Service Unit Snapshot Tests
-// ============================================================================
-
-fn create_test_service_manifest() -> WebServiceManifest {
-    WebServiceManifest {
-        base: AppConfig {
-            schema_version: 1,
-            name: "api".to_string(),
-            app_type: AppType::Service,
-            enabled: true,
-        },
-        domains: vec!["api.example.com".to_string()],
-        image: "docker.io/library/api:1.0".to_string(),
-        internal_port: 8080,
-        protocol: "http".to_string(),
-        websocket: false,
-        compression: true,
-        headers: std::collections::HashMap::new(),
-        networks: vec![NetworkAttachment {
-            name: "public-web".to_string(),
-            alias: Some("api".to_string()),
-        }],
-        database: None,
-        health: None,
-        resources: Some(ResourceLimits {
-            memory: "192m".to_string(),
-            cpus: 0.5,
-        }),
-        publish_host_port: false,
-        publish_bind: "127.0.0.1".to_string(),
-        env_file: "deployment.env".to_string(),
-    }
-}
-
-fn create_test_service_with_health_manifest() -> WebServiceManifest {
-    WebServiceManifest {
-        base: AppConfig {
-            schema_version: 1,
-            name: "webhook".to_string(),
-            app_type: AppType::Service,
-            enabled: true,
-        },
-        domains: vec![],
-        image: "docker.io/library/webhook:latest".to_string(),
-        internal_port: 3000,
-        protocol: "http".to_string(),
-        websocket: false,
-        compression: true,
-        headers: std::collections::HashMap::new(),
-        networks: vec![NetworkAttachment {
-            name: "internal".to_string(),
-            alias: None,
-        }],
-        database: None,
-        health: Some(HealthConfig {
-            path: "/health".to_string(),
-            interval_secs: 30,
-            timeout_secs: 5,
-            startup_timeout_secs: 90,
-        }),
-        resources: None,
-        publish_host_port: true,
-        publish_bind: "127.0.0.1".to_string(),
-        env_file: "deployment.env".to_string(),
-    }
-}
-
-#[test]
-fn snapshot_service_unit_podman_without_publish() {
-    let svc = create_test_service_manifest();
-    let root = Path::new("/opt/host");
-    let unit = render_service_service_unit(&svc, root, "api", vec![], &Runtime::podman());
-    
-    assert!(unit.starts_with("# Managed by hostctl - DO NOT EDIT"));
-    assert!(unit.contains("# hostctl-sha256:"));
-    assert!(unit.contains("Description=hostctl service api"));
-    assert!(unit.contains("Wants=hostctl-net-public-web.service"));
-    assert!(unit.contains("ExecStartPre=podman pull docker.io/library/api:1.0"));
-    assert!(unit.contains("ExecStart=podman run --name hostctl-svc-api"));
-    
-    // No port mapping when publish_host_port is false
-    assert!(!unit.contains(" -p "));
-    assert!(!unit.contains("-p 127.0.0.1:"));
-    
-    // No Quadlet directives
-    assert!(!unit.contains("PodmanArgs="));
-    
-    let _hash = assert_contains_content_hash(&unit);
-}
-
-#[test]
-fn snapshot_service_unit_podman_with_publish_and_health() {
-    let svc = create_test_service_with_health_manifest();
-    let root = Path::new("/opt/host");
-    let unit = render_service_service_unit(&svc, root, "webhook", vec![], &Runtime::podman());
-    
-    assert!(unit.starts_with("# Managed by hostctl - DO NOT EDIT"));
-    assert!(unit.contains("# hostctl-sha256:"));
-    
-    // Should include port mapping when publish_host_port is true
-    assert!(unit.contains("-p 127.0.0.1:<allocated_port>:3000"));
-    
-    // Health check flags
-    assert!(unit.contains("--health-cmd \"wget -qO- http://127.0.0.1:3000/health || exit 1\""));
-    assert!(unit.contains("--health-interval 30s"));
-    assert!(unit.contains("--health-timeout 5s"));
-    assert!(unit.contains("TimeoutStartSec=90"));
-    
-    let _hash = assert_contains_content_hash(&unit);
-}
-
-#[test]
-fn snapshot_service_unit_docker_runtime() {
-    let svc = create_test_service_manifest();
-    let root = Path::new("/opt/host");
-    let unit = render_service_service_unit(&svc, root, "api", vec![], &Runtime::docker());
-    
-    assert!(unit.starts_with("# Managed by hostctl - DO NOT EDIT"));
-    assert!(unit.contains("# hostctl-sha256:"));
-    assert!(unit.contains("Environment=DOCKER_HOST=unix://%t/docker.sock"));
-    assert!(unit.contains("ExecStartPre=docker pull docker.io/library/api:1.0"));
-    assert!(unit.contains("ExecStart=docker run --name hostctl-svc-api"));
-    
-    // Docker runtime, not podman
-    assert!(!unit.contains("podman"));
-    
-    let _hash = assert_contains_content_hash(&unit);
-}
-
-// ============================================================================
-// Database Service Unit Snapshot Tests
-// ============================================================================
-
-#[test]
-fn snapshot_database_service_unit_podman() {
-    let unit = render_database_service_unit(
-        DatabaseEngine::Postgres,
-        "docker.io/library/postgres:17-alpine",
-        5432,
-        "database",
-        Path::new("/opt/host"),
-        &Runtime::podman(),
+    let podman = Runtime::podman();
+    assert_eq!(
+        render_caddy_service_unit(&host, root, &podman),
+        include_str!("golden/runtime-podman-caddy.service")
     );
-    
-    assert!(unit.starts_with("# Managed by hostctl - DO NOT EDIT"));
-    assert!(unit.contains("# hostctl-sha256:"));
-    assert!(unit.contains("Description=hostctl database engine postgres"));
-    assert!(unit.contains("Wants=hostctl-net-database.service"));
-    assert!(unit.contains("After=hostctl-net-database.service"));
-    assert!(unit.contains("ExecStart=podman run --name hostctl-db-postgres"));
-    assert!(unit.contains("--network hostctl-net-database"));
-    assert!(unit.contains("-v /opt/host/@data/postgres:/var/lib/postgresql/data:Z"));
-    
-    // Databases must never publish host ports (CONST-12)
-    assert!(!unit.contains(" -p "));
-    
-    let _hash = assert_contains_content_hash(&unit);
-}
-
-#[test]
-fn snapshot_database_service_unit_docker() {
-    let unit = render_database_service_unit(
-        DatabaseEngine::Postgres,
-        "docker.io/library/postgres:17-alpine",
-        5432,
-        "database",
-        Path::new("/opt/host"),
-        &Runtime::docker(),
+    assert_eq!(
+        render_service_service_unit(&svc, root, "api", vec![], &podman),
+        include_str!("golden/runtime-podman-service-api.service")
     );
-    
-    assert!(unit.starts_with("# Managed by hostctl - DO NOT EDIT"));
-    assert!(unit.contains("# hostctl-sha256:"));
-    assert!(unit.contains("Description=hostctl database engine postgres"));
-    assert!(unit.contains("Wants=hostctl-net-database.service"));
-    assert!(unit.contains("After=hostctl-net-database.service"));
-    assert!(unit.contains("Environment=DOCKER_HOST=unix://%t/docker.sock"));
-    assert!(unit.contains("ExecStart=docker run --name hostctl-db-postgres"));
-    assert!(unit.contains("--network hostctl-net-database"));
-    assert!(unit.contains("-v /opt/host/@data/postgres:/var/lib/postgresql/data:Z"));
-    
-    // Databases must never publish host ports (CONST-12)
-    assert!(!unit.contains(" -p "));
-    
-    let _hash = assert_contains_content_hash(&unit);
-}
 
-#[test]
-fn snapshot_database_service_unit_mariadb_podman() {
-    let unit = render_database_service_unit(
-        DatabaseEngine::MariaDB,
-        "docker.io/library/mariadb:11.4",
-        3306,
-        "database",
-        Path::new("/opt/host"),
-        &Runtime::podman(),
+    let docker = Runtime::docker();
+    assert_eq!(
+        render_caddy_service_unit(&host, root, &docker),
+        include_str!("golden/runtime-docker-caddy.service")
     );
-    
-    assert!(unit.starts_with("# Managed by hostctl - DO NOT EDIT"));
-    assert!(unit.contains("# hostctl-sha256:"));
-    assert!(unit.contains("Description=hostctl database engine mariadb"));
-    assert!(unit.contains("ExecStart=podman run --name hostctl-db-mariadb"));
-    assert!(unit.contains("-v /opt/host/@data/mariadb:/var/lib/mysql:Z"));
-    
-    let _hash = assert_contains_content_hash(&unit);
-}
-
-// ============================================================================
-// Determinism Tests
-// ============================================================================
-
-#[test]
-fn test_determinism_network_unit_podman() {
-    let runtime = Runtime::podman();
-    let unit1 = render_network_unit("public-web", "bridge", false, &runtime);
-    let unit2 = render_network_unit("public-web", "bridge", false, &runtime);
-    assert_eq!(unit1, unit2, "Network unit output must be deterministic");
-}
-
-#[test]
-fn test_determinism_network_unit_docker() {
-    let runtime = Runtime::docker();
-    let unit1 = render_network_unit("public-web", "bridge", false, &runtime);
-    let unit2 = render_network_unit("public-web", "bridge", false, &runtime);
-    assert_eq!(unit1, unit2, "Network unit output must be deterministic");
-}
-
-#[test]
-fn test_determinism_service_unit() {
-    let svc = create_test_service_manifest();
-    let root = Path::new("/opt/host");
-    
-    let unit1_podman = render_service_service_unit(&svc, root, "api", vec![], &Runtime::podman());
-    let unit2_podman = render_service_service_unit(&svc, root, "api", vec![], &Runtime::podman());
-    assert_eq!(unit1_podman, unit2_podman, "Service unit (Podman) output must be deterministic");
-    
-    let unit1_docker = render_service_service_unit(&svc, root, "api", vec![], &Runtime::docker());
-    let unit2_docker = render_service_service_unit(&svc, root, "api", vec![], &Runtime::docker());
-    assert_eq!(unit1_docker, unit2_docker, "Service unit (Docker) output must be deterministic");
-}
-
-#[test]
-fn test_determinism_caddy_unit() {
-    let host = HostConfig::default();
-    let root = Path::new("/opt/host");
-    
-    let unit1_podman = render_caddy_service_unit(&host, root, &Runtime::podman());
-    let unit2_podman = render_caddy_service_unit(&host, root, &Runtime::podman());
-    assert_eq!(unit1_podman, unit2_podman, "Caddy unit (Podman) output must be deterministic");
-    
-    let unit1_docker = render_caddy_service_unit(&host, root, &Runtime::docker());
-    let unit2_docker = render_caddy_service_unit(&host, root, &Runtime::docker());
-    assert_eq!(unit1_docker, unit2_docker, "Caddy unit (Docker) output must be deterministic");
-}
-
-#[test]
-fn test_determinism_database_unit() {
-    let unit1 = render_database_service_unit(
-        DatabaseEngine::Postgres,
-        "docker.io/library/postgres:17-alpine",
-        5432,
-        "database",
-        Path::new("/opt/host"),
-        &Runtime::podman(),
+    assert_eq!(
+        render_service_service_unit(&svc, root, "api", vec![], &docker),
+        include_str!("golden/runtime-docker-service-api.service")
     );
-    let unit2 = render_database_service_unit(
-        DatabaseEngine::Postgres,
-        "docker.io/library/postgres:17-alpine",
-        5432,
-        "database",
-        Path::new("/opt/host"),
-        &Runtime::podman(),
+    assert_eq!(
+        render_network_unit("database", "bridge", true, &docker),
+        include_str!("golden/runtime-docker-network-database.service")
     );
-    assert_eq!(unit1, unit2, "Database unit output must be deterministic");
+    assert_eq!(
+        render_database_service_unit(&postgres::default_manifest(), root, &docker).unwrap(),
+        include_str!("golden/runtime-docker-db-postgres.service")
+    );
 }
 
-// ============================================================================
-// Golden File Generation Tests
-// ============================================================================
-// To generate golden files, run: IGNORE_GOLDEN_FILES=0 cargo test --test snapshots generate_golden_files
-
 #[test]
-fn generate_golden_files() {
-    // Skip generation if IGNORE_GOLDEN_FILES is set (CI mode)
-    if std::env::var("IGNORE_GOLDEN_FILES").is_ok() {
-        eprintln!("Skipping golden file generation (IGNORE_GOLDEN_FILES is set)");
-        return;
-    }
+fn golden_output_is_deterministic_regardless_of_input_order() {
+    let app_a = parse_static(serde_json::json!({
+        "schemaVersion": 1,
+        "name": "a-app",
+        "type": "static",
+        "enabled": true,
+        "domains": ["a.example.com"]
+    }));
+    let app_b = parse_static(serde_json::json!({
+        "schemaVersion": 1,
+        "name": "b-app",
+        "type": "static",
+        "enabled": true,
+        "domains": ["b.example.com"]
+    }));
+    let svc = parse_service(serde_json::json!({
+        "schemaVersion": 1,
+        "name": "c-api",
+        "type": "service",
+        "enabled": true,
+        "domains": ["c.example.com"],
+        "image": "ghcr.io/example/api:1",
+        "internalPort": 3000,
+        "networks": [{ "name": "public-web", "alias": "c-api" }]
+    }));
 
-    let golden_dir = Path::new("tests/golden");
-    let podman_dir = golden_dir.join("podman");
-    let docker_dir = golden_dir.join("docker");
-    
-    fs::create_dir_all(&podman_dir).expect("Failed to create podman golden dir");
-    fs::create_dir_all(&docker_dir).expect("Failed to create docker golden dir");
-    
-    // Generate network units
-    let network_podman = render_network_unit("public-web", "bridge", false, &Runtime::podman());
-    fs::write(podman_dir.join("network-public-web.service"), &network_podman).expect("Failed to write network golden file");
-    
-    let network_docker = render_network_unit("public-web", "bridge", false, &Runtime::docker());
-    fs::write(docker_dir.join("network-public-web.service"), &network_docker).expect("Failed to write network golden file");
-    
-    let network_internal_podman = render_network_unit("database", "bridge", true, &Runtime::podman());
-    fs::write(podman_dir.join("network-database.service"), &network_internal_podman).expect("Failed to write network golden file");
-    
-    let network_internal_docker = render_network_unit("database", "bridge", true, &Runtime::docker());
-    fs::write(docker_dir.join("network-database.service"), &network_internal_docker).expect("Failed to write network golden file");
-    
-    // Generate Caddy service units
-    let host = HostConfig::default();
-    let caddy_podman = render_caddy_service_unit(&host, Path::new("/opt/host"), &Runtime::podman());
-    fs::write(podman_dir.join("hostctl-caddy.service"), &caddy_podman).expect("Failed to write caddy golden file");
-    
-    let caddy_docker = render_caddy_service_unit(&host, Path::new("/opt/host"), &Runtime::docker());
-    fs::write(docker_dir.join("hostctl-caddy.service"), &caddy_docker).expect("Failed to write caddy golden file");
-    
-    // Generate service units
-    let svc = create_test_service_manifest();
-    let service_podman = render_service_service_unit(&svc, Path::new("/opt/host"), "api", vec![], &Runtime::podman());
-    fs::write(podman_dir.join("hostctl-svc-api.service"), &service_podman).expect("Failed to write service golden file");
-    
-    let service_docker = render_service_service_unit(&svc, Path::new("/opt/host"), "api", vec![], &Runtime::docker());
-    fs::write(docker_dir.join("hostctl-svc-api.service"), &service_docker).expect("Failed to write service golden file");
-    
-    // Generate database units
-    let db_podman = render_database_service_unit(
-        DatabaseEngine::Postgres,
-        "docker.io/library/postgres:17-alpine",
-        5432,
-        "database",
-        Path::new("/opt/host"),
-        &Runtime::podman(),
-    );
-    fs::write(podman_dir.join("hostctl-db-postgres.service"), &db_podman).expect("Failed to write db golden file");
-    
-    let db_docker = render_database_service_unit(
-        DatabaseEngine::Postgres,
-        "docker.io/library/postgres:17-alpine",
-        5432,
-        "database",
-        Path::new("/opt/host"),
-        &Runtime::docker(),
-    );
-    fs::write(docker_dir.join("hostctl-db-postgres.service"), &db_docker).expect("Failed to write db golden file");
-    
-    let db_mariadb_podman = render_database_service_unit(
-        DatabaseEngine::MariaDB,
-        "docker.io/library/mariadb:11.4",
-        3306,
-        "database",
-        Path::new("/opt/host"),
-        &Runtime::podman(),
-    );
-    fs::write(podman_dir.join("hostctl-db-mariadb.service"), &db_mariadb_podman).expect("Failed to write db golden file");
-    
-    println!("Golden files generated successfully");
+    let first = compile(vec![app_b.clone(), app_a.clone()], vec![svc.clone()]);
+    let second = compile(vec![app_a, app_b], vec![svc]);
+    assert_eq!(first, second);
+    let a_pos = first.find("a.example.com {").unwrap();
+    let b_pos = first.find("b.example.com {").unwrap();
+    let c_pos = first.find("c.example.com {").unwrap();
+    assert!(a_pos < b_pos && b_pos < c_pos);
 }

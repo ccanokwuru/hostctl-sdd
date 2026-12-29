@@ -50,7 +50,7 @@ pub struct GlobalFlags {
     name = "hostctl",
     version,
     about = "Lightweight VPS management tool (CLI + socket-activated Web UI)",
-    long_about = "hostctl manages containerized workloads on resource-constrained VPS using an OCI runtime (Podman or Docker), systemd user units, and Caddy."
+    long_about = "hostctl manages containerized workloads on resource-constrained VPS using a rootless OCI runtime (Podman or Docker), native systemd user units, Caddy, and systemd."
 )]
 pub struct Cli {
     #[command(flatten)]
@@ -75,9 +75,9 @@ pub enum Commands {
     #[command(subcommand)]
     Networks(networks::NetworksCmd),
 
-    /// Database management
-    #[command(subcommand)]
-    Databases(databases::DatabasesCmd),
+    /// Database management (`hostctl db ...`)
+    #[command(name = "db", subcommand)]
+    Db(databases::DbCmd),
 
     /// Caddy routing management
     #[command(subcommand)]
@@ -115,7 +115,7 @@ impl Cli {
             Commands::System(cmd) => cmd.run(self.global),
             Commands::Apps(cmd) => cmd.run(self.global),
             Commands::Networks(cmd) => cmd.run(self.global),
-            Commands::Databases(cmd) => cmd.run(self.global),
+            Commands::Db(cmd) => cmd.run(self.global),
             Commands::Routes(cmd) => cmd.run(self.global),
             Commands::Ports(cmd) => cmd.run(self.global),
             Commands::Infra(cmd) => cmd.run(self.global),

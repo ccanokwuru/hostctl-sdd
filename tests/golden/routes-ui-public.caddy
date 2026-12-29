@@ -1,0 +1,8 @@
+panel.example.com {
+    @blocked not remote_ip 10.0.0.0/8 192.168.0.0/16
+    abort @blocked
+
+    reverse_proxy host.containers.internal:9090 {
+        flush_interval -1
+    }
+}

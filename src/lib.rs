@@ -5,10 +5,15 @@
 
 pub mod cli;
 pub mod core;
+pub mod database;
+pub mod deploy;
 pub mod discovery;
 pub mod manifest;
 pub mod networking;
-pub mod units;
 pub mod reconcile;
 pub mod registry;
+pub mod routing;
 pub mod runtime;
+pub mod security;
+pub mod units;
+pub mod web;

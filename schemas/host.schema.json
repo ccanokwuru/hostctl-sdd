@@ -36,6 +36,16 @@
     "releaseRetention": { "type": "integer", "minimum": 1, "maximum": 50, "default": 5 },
     "staticRetention": { "type": "integer", "minimum": 1, "maximum": 50, "default": 5 },
     "maxUploadMb": { "type": "integer", "minimum": 1, "maximum": 512, "default": 50 },
+    "backup": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "scheduleCron": { "type": "string" },
+        "retentionDays": { "type": "integer", "minimum": 1, "maximum": 365 },
+        "externalHook": { "type": ["string", "null"] }
+      }
+    },
     "ui": {
       "type": "object",
       "additionalProperties": false,

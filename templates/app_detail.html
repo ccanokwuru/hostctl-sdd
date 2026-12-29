@@ -1,0 +1,161 @@
+{% extends "base.html" %}
+{% block title %}{{ app.name }} · hostctl{% endblock %}
+{% block content %}
+<div class="row" style="justify-content: space-between; margin-bottom: 0.8rem;">
+  <h1>{{ app.name }} <span class="badge">{{ app.kind_label }}</span></h1>
+  <a class="btn" href="/apps">Back to apps</a>
+</div>
+{% if let Some(err) = error %}
+  <div class="alert error">{{ err }}</div>
+{% endif %}
+{% if let Some(msg) = flash %}
+  <div class="alert ok">{{ msg }}</div>
+{% endif %}
+
+<div class="grid two">
+  <div class="panel">
+    <h2>Manifest</h2>
+    <form hx-put="/apps/{{ app.name }}" hx-target="#manifest-result" hx-swap="innerHTML">
+      <input type="hidden" name="_csrf" value="{{ layout.csrf }}">
+      <label>Enabled
+        <select name="enabled">
+          <option value="true" {% if app.enabled == "true" %}selected{% endif %}>enabled</option>
+          <option value="false" {% if app.enabled == "false" %}selected{% endif %}>disabled</option>
+        </select>
+      </label>
+      <label>Domains (comma-separated)
+        <input type="text" name="domains" value="{{ app.domains }}">
+      </label>
+      {% if app.static_app %}
+        <label>Root
+          <input type="text" name="root" value="{{ app.root }}">
+        </label>
+        <label>Index
+          <input type="text" name="index" value="{{ app.index }}">
+        </label>
+        <label>WWW redirect
+          <select name="www_redirect">
+            <option value="none" {% if app.www_redirect == "none" %}selected{% endif %}>none</option>
+            <option value="to-apex" {% if app.www_redirect == "to-apex" %}selected{% endif %}>to-apex</option>
+            <option value="to-www" {% if app.www_redirect == "to-www" %}selected{% endif %}>to-www</option>
+          </select>
+        </label>
+        <label><input type="checkbox" name="spa" value="true" {% if app.spa %}checked{% endif %} style="width:auto; display:inline;"> SPA fallback</label>
+        <label><input type="checkbox" name="compression" value="true" {% if app.compression %}checked{% endif %} style="width:auto; display:inline;"> Compression</label>
+      {% else %}
+        <label>Image
+          <input type="text" name="image" value="{{ app.image }}">
+        </label>
+        <label>Internal port
+          <input type="number" name="internal_port" value="{{ app.internal_port }}" min="1" max="65535">
+        </label>
+        <label>Memory limit
+          <input type="text" name="memory" value="{{ app.memory }}">
+        </label>
+        <label>CPUs
+          <input type="number" step="0.05" name="cpus" value="{{ app.cpus }}" min="0.05" max="8">
+        </label>
+        <label>Health path
+          <input type="text" name="health_path" value="{{ app.health_path }}">
+        </label>
+        <label>Env file
+          <input type="text" name="env_file" value="{{ app.env_file }}">
+        </label>
+        <label><input type="checkbox" name="compression" value="true" {% if app.compression %}checked{% endif %} style="width:auto; display:inline;"> Compression</label>
+      {% endif %}
+      <div class="actions">
+        <button type="submit" class="primary">Save manifest</button>
+      </div>
+    </form>
+    <div id="manifest-result" class="small muted"></div>
+  </div>
+
+  <div class="stack">
+    <div class="panel">
+      <h2>Deploy</h2>
+      {% if app.static_app %}
+        <form method="post" action="/apps/{{ app.name }}/deploy" enctype="multipart/form-data">
+          <input type="hidden" name="_csrf" value="{{ layout.csrf }}">
+          <label>Archive (.tar.gz / .tgz / .zip)
+            <input type="file" name="file" accept=".tar.gz,.tgz,.zip,.tar" required>
+          </label>
+          <label>Release tag (optional)
+            <input type="text" name="tag" placeholder="v1">
+          </label>
+          <button type="submit" class="primary">Deploy archive</button>
+        </form>
+      {% else %}
+        <form method="post" action="/apps/{{ app.name }}/deploy">
+          <input type="hidden" name="_csrf" value="{{ layout.csrf }}">
+          <label>Image tag
+            <input type="text" name="tag" placeholder="sha256 or tag" required>
+          </label>
+          <button type="submit" class="primary">Trigger deploy</button>
+        </form>
+        <p class="small muted">Service deployment is executed through the hostctl deploy pipeline; failures are reported without changing the active release.</p>
+      {% endif %}
+    </div>
+
+    <div class="panel">
+      <h2>Service actions</h2>
+      <div class="actions">
+        <form method="post" action="/apps/{{ app.name }}/action">
+          <input type="hidden" name="_csrf" value="{{ layout.csrf }}">
+          <input type="hidden" name="action" value="start">
+          <button type="submit">Start</button>
+        </form>
+        <form method="post" action="/apps/{{ app.name }}/action">
+          <input type="hidden" name="_csrf" value="{{ layout.csrf }}">
+          <input type="hidden" name="action" value="stop">
+          <button type="submit">Stop</button>
+        </form>
+        <form method="post" action="/apps/{{ app.name }}/action">
+          <input type="hidden" name="_csrf" value="{{ layout.csrf }}">
+          <input type="hidden" name="action" value="restart">
+          <button type="submit">Restart</button>
+        </form>
+      </div>
+    </div>
+
+    <div class="panel">
+      <h2>Environment</h2>
+      <p class="small muted">Secrets are masked by default and stored in a mode 0600 file.</p>
+      <a class="btn" href="/apps/{{ app.name }}/env">Open .env editor</a>
+    </div>
+  </div>
+</div>
+
+<div class="panel">
+  <h2>Releases</h2>
+  <p>Current release: <code>{{ current_release }}</code></p>
+  {% if releases.is_empty() %}
+    <p class="muted">No releases recorded yet.</p>
+  {% else %}
+    <table>
+      <thead><tr><th>Release</th><th>Active</th><th></th></tr></thead>
+      <tbody>
+      {% for rel in releases %}
+        <tr>
+          <td><code>{{ rel.id }}</code></td>
+          <td>{% if rel.current %}<span class="badge ok">current</span>{% endif %}</td>
+          <td>
+            <form method="post" action="/apps/{{ app.name }}/rollback" class="inline">
+              <input type="hidden" name="_csrf" value="{{ layout.csrf }}">
+              <input type="hidden" name="release" value="{{ rel.id }}">
+              <button type="submit">Roll back</button>
+            </form>
+          </td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  {% endif %}
+</div>
+
+<div class="panel">
+  <h2>Live logs <span id="log-status" class="badge"></span></h2>
+  <div id="log-panel" data-logs-url="/apps/{{ app.name }}/logs/stream">
+    <pre id="log-output" class="code log-output"></pre>
+  </div>
+</div>
+{% endblock %}

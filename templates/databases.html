@@ -1,0 +1,178 @@
+{% extends "base.html" %}
+{% block title %}Databases · hostctl{% endblock %}
+{% block content %}
+<h1>Databases</h1>
+{% if let Some(err) = error %}
+  <div class="alert error">{{ err }}</div>
+{% endif %}
+{% if let Some(msg) = flash %}
+  <div class="alert ok">{{ msg }}</div>
+{% endif %}
+
+<div class="panel">
+  <h2>Engines</h2>
+  <table>
+    <thead><tr><th>Engine</th><th>Version</th><th>Enabled</th><th>Image</th><th>Actions</th></tr></thead>
+    <tbody>
+    {% for engine in engines %}
+      <tr>
+        <td><code>{{ engine.name }}</code></td>
+        <td>{{ engine.version }}</td>
+        <td>{% if engine.enabled %}<span class="badge ok">enabled</span>{% else %}<span class="badge">disabled</span>{% endif %}</td>
+        <td><code>{{ engine.image }}</code></td>
+        <td>
+          <div class="row">
+            {% if !engine.enabled %}
+              <form method="post" action="/databases/{{ engine.name }}/install" class="inline">
+                <input type="hidden" name="_csrf" value="{{ layout.csrf }}">
+                <button type="submit" class="primary">Install</button>
+              </form>
+            {% else %}
+              <form method="post" action="/databases/{{ engine.name }}/action" class="inline">
+                <input type="hidden" name="_csrf" value="{{ layout.csrf }}">
+                <input type="hidden" name="action" value="start">
+                <button type="submit">Start</button>
+              </form>
+              <form method="post" action="/databases/{{ engine.name }}/action" class="inline">
+                <input type="hidden" name="_csrf" value="{{ layout.csrf }}">
+                <input type="hidden" name="action" value="stop">
+                <button type="submit">Stop</button>
+              </form>
+              <form method="post" action="/databases/{{ engine.name }}/backup" class="inline">
+                <input type="hidden" name="_csrf" value="{{ layout.csrf }}">
+                <button type="submit">Backup now</button>
+              </form>
+            {% endif %}
+          </div>
+        </td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% if engines.is_empty() %}
+    <p class="muted">No database engines installed. Install PostgreSQL or MariaDB below.</p>
+    <form method="post" action="/databases/postgres/install" class="inline">
+      <input type="hidden" name="_csrf" value="{{ layout.csrf }}">
+      <button type="submit" class="primary">Install PostgreSQL</button>
+    </form>
+    <form method="post" action="/databases/mariadb/install" class="inline">
+      <input type="hidden" name="_csrf" value="{{ layout.csrf }}">
+      <button type="submit" class="primary">Install MariaDB</button>
+    </form>
+  {% endif %}
+</div>
+
+<div class="panel">
+  <h2>Create app database</h2>
+  <form method="post" action="/databases/create">
+    <input type="hidden" name="_csrf" value="{{ layout.csrf }}">
+    <div class="grid two">
+      <label>App name
+        <input type="text" name="app" placeholder="api" required>
+      </label>
+      <label>Engine
+        <select name="engine">
+          <option value="postgres">postgres</option>
+          <option value="mariadb">mariadb</option>
+        </select>
+      </label>
+    </div>
+    <label><input type="checkbox" name="write_env" value="true" style="width:auto; display:inline;"> Write DATABASE_URL into @web-services/&lt;app&gt;/deployment.env (0600)</label>
+    <button type="submit" class="primary">Create database</button>
+  </form>
+</div>
+
+<div class="panel">
+  <h2>Provisioned app databases</h2>
+  {% if databases.is_empty() %}
+    <p class="muted">No application databases provisioned.</p>
+  {% else %}
+    <table>
+      <thead><tr><th>App</th><th>Engine</th><th>Database</th><th>Username</th><th>Created</th><th></th></tr></thead>
+      <tbody>
+      {% for db in databases %}
+        <tr x-data="confirmModal">
+          <td><code>{{ db.app }}</code></td>
+          <td>{{ db.engine }}</td>
+          <td><code>{{ db.db_name }}</code></td>
+          <td><code>{{ db.username }}</code></td>
+          <td>{{ db.created_at }}</td>
+          <td>
+            <button class="danger" type="button" @click="show('{{ db.app }}')">Drop…</button>
+            <div class="modal-backdrop" x-show="open" x-cloak>
+              <div class="panel modal">
+                <h3>Drop database for {{ db.app }}</h3>
+                <p class="small muted">This permanently drops database <code>{{ db.db_name }}</code> and its role. Type <strong>{{ db.app }}</strong> to confirm.</p>
+                <form method="post" action="/databases/drop">
+                  <input type="hidden" name="_csrf" value="{{ layout.csrf }}">
+                  <input type="hidden" name="app" value="{{ db.app }}">
+                  <input type="hidden" name="engine" value="{{ db.engine }}">
+                  <label>Confirmation
+                    <input type="text" name="confirm" x-model="confirmText" autocomplete="off">
+                  </label>
+                  <div class="actions">
+                    <button type="submit" class="danger" x-bind:disabled="!matches()">Drop database</button>
+                    <button type="button" @click="cancel()">Cancel</button>
+                  </div>
+                </form>
+              </div>
+            </div>
+          </td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  {% endif %}
+</div>
+
+<div class="panel">
+  <h2>Backups</h2>
+  {% if backups.is_empty() %}
+    <p class="muted">No backups found.</p>
+  {% else %}
+    <table>
+      <thead><tr><th>Engine</th><th>File</th></tr></thead>
+      <tbody>
+      {% for backup in backups %}
+        <tr>
+          <td>{{ backup.engine }}</td>
+          <td><code>{{ backup.file }}</code></td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  {% endif %}
+</div>
+
+<div class="panel">
+  <h2>Restore backup (destructive)</h2>
+  <p class="small muted">A pre-restore safety snapshot is taken first. Type the engine name to confirm and supply a backup path under the engine backup directory.</p>
+  <div x-data="confirmModal">
+    <button type="button" class="danger" @click="show('restore')">Open restore form…</button>
+    <div class="modal-backdrop" x-show="open" x-cloak>
+      <div class="panel modal">
+        <h3>Restore database engine</h3>
+        <form method="post" action="/databases/restore">
+          <input type="hidden" name="_csrf" value="{{ layout.csrf }}">
+          <label>Engine
+            <select name="engine">
+              <option value="postgres">postgres</option>
+              <option value="mariadb">mariadb</option>
+            </select>
+          </label>
+          <label>Backup file path
+            <input type="text" name="file" placeholder="/path/to/backup.sql.gz" required>
+          </label>
+          <label>Type the engine name to confirm
+            <input type="text" name="confirm" x-model="confirmText" autocomplete="off" required>
+          </label>
+          <div class="actions">
+            <button type="submit" class="danger" x-bind:disabled="!matches()">Restore backup</button>
+            <button type="button" @click="cancel()">Cancel</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
+</div>
+{% endblock %}

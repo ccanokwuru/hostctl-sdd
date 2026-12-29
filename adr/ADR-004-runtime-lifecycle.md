@@ -2,7 +2,7 @@
 
 - **Status**: Accepted (supersedes the 2026-12-10 Podman-only revision)
 - **Date**: 2026-12-22
-- **Context**: Mixing ad-hoc `podman run -d` / `docker run -d` commands with `systemd` service units leads to drift, orphan containers after reboot, and unpredictable restart behavior. The project must also not hard-lock users to a single OCI engine: both rootless Podman and rootless Docker are viable on a 1 GB Ubuntu 24.04 VPS, and neither runtime supports Podman-specific Quadlet syntax (`.container`/`.network` files).
+- **Context**: Mixing ad-hoc `podman run -d` / `docker run -d` commands with `systemd` service units leads to drift, orphan containers after reboot, and unpredictable restart behavior. The project must also not hard-lock users to a single OCI engine: both rootless Podman and rootless Docker are viable on a 1 GB Ubuntu 24.04 VPS, and Docker does not support Podman-specific Quadlet syntax (`.container`/`.network` files).
 - **Decision**:
   - Generate **native systemd user units** (`.service`) installed into `~/.config/systemd/user/` as the exclusive container lifecycle manager. `hostctl` reconciles these units and executes `systemctl --user daemon-reload`, `start`, `stop`, and `restart`.
   - Every unit invokes the configured OCI runtime CLI (`podman` by default, `docker` optionally) with explicit argument arrays (`CONST-10`): `ExecStartPre=<runtime> pull`, `ExecStart=<runtime> run`, `ExecStop=<runtime> stop`, `ExecStopPost=<runtime> rm -f`. Network units are `Type=oneshot` units running `<runtime> network create`.

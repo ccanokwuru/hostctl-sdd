@@ -137,6 +137,14 @@ impl DatabaseEngineManifest {
             ));
         }
 
+        if self.base.name != self.engine.as_str() {
+            return Err(HostctlError::validation(format!(
+                "Database manifest name '{}' must match engine '{}'",
+                self.base.name,
+                self.engine.as_str()
+            )));
+        }
+
         if self.version.is_empty() || self.version.len() > 32 {
             return Err(HostctlError::validation(
                 "Database version must be 1..=32 characters".to_string(),
@@ -170,6 +178,16 @@ impl DatabaseEngineManifest {
             ));
         }
         reject_parent_dir(&self.storage.host_path, "storage.hostPath")?;
+
+        // SPEC-06.R5: each engine owns a dedicated directory under @data/.
+        let required_host_path = format!("@data/{}", self.engine.as_str());
+        if self.storage.host_path != required_host_path {
+            return Err(HostctlError::validation(format!(
+                "Database storage.hostPath for '{}' must be '{}' (separate storage per engine, SPEC-06.R5)",
+                self.engine.as_str(),
+                required_host_path
+            )));
+        }
 
         if !STORAGE_MOUNT_RE.is_match(&self.storage.mount) {
             return Err(HostctlError::validation(format!(

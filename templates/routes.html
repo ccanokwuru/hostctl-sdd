@@ -1,0 +1,43 @@
+{% extends "base.html" %}
+{% block title %}Routes · hostctl{% endblock %}
+{% block content %}
+<h1>Caddy Routes</h1>
+{% if let Some(err) = error %}
+  <div class="alert error">{{ err }}</div>
+{% endif %}
+{% if let Some(msg) = flash %}
+  <div class="alert ok">{{ msg }}</div>
+{% endif %}
+<div class="panel">
+  <div class="row" style="justify-content: space-between;">
+    <div>
+      <strong>Status:</strong>
+      {% if matches_active %}
+        <span class="badge ok">compiled matches active</span>
+      {% else %}
+        <span class="badge warn">compiled differs from active routes.caddy</span>
+      {% endif %}
+      {% if !validation_status.is_empty() %}
+        <span class="badge">{{ validation_status }}</span>
+      {% endif %}
+    </div>
+    <form method="post" action="/routes/reload">
+      <input type="hidden" name="_csrf" value="{{ layout.csrf }}">
+      <button type="submit" class="primary">Validate &amp; Reload</button>
+    </form>
+  </div>
+  <p class="small muted" style="margin-top: 0.6rem;">Compiled routes are staged, validated with <code>caddy validate</code>, swapped atomically with a backup, then reloaded. Raw directives cannot be injected from manifests.</p>
+</div>
+<div class="panel">
+  <h2>Compiled <code>routes.caddy</code></h2>
+  <pre class="code">{{ compiled }}</pre>
+</div>
+<div class="panel">
+  <h2>Active <code>routes.caddy</code></h2>
+  {% if active.is_empty() %}
+    <p class="muted">No active routes file yet.</p>
+  {% else %}
+    <pre class="code">{{ active }}</pre>
+  {% endif %}
+</div>
+{% endblock %}

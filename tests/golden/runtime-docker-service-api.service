@@ -1,5 +1,5 @@
 # Managed by hostctl - DO NOT EDIT
-# hostctl-sha256: 0821fe811bf6207bda92ceaad09d840d20dcaa5c777f1d00bb06da5efe5575af
+# hostctl-sha256: a2d71582298f4044de3ca87240409a9f400125b4795081f5be55c28d3cc89347
 
 [Unit]
 Description=hostctl service api
@@ -8,8 +8,8 @@ After=hostctl-net-public-web.service
 
 [Service]
 Environment=DOCKER_HOST=unix://%t/docker.sock
-ExecStartPre=docker pull docker.io/library/api:1.0
-ExecStart=docker run --name hostctl-svc-api --network hostctl-net-public-web --network-alias api --env-file /opt/host/@web-services/api/deployment.env --memory 192m --cpus 0.5 docker.io/library/api:1.0
+ExecStartPre=docker pull ghcr.io/example/api:1
+ExecStart=docker run --name hostctl-svc-api --network hostctl-net-public-web --network-alias api --env-file /opt/host/@web-services/api/deployment.env --memory 192m --cpus 0.5 ghcr.io/example/api:1
 ExecStop=-docker stop --time 10 hostctl-svc-api
 ExecStopPost=-docker rm -f hostctl-svc-api
 Restart=always

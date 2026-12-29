@@ -93,37 +93,20 @@ fn default_networks() -> Vec<NetworkManifest> {
     ]
 }
 
-/// Default Caddyfile content
-const DEFAULT_CADDYFILE: &str = r#"# hostctl managed Caddyfile
-# DO NOT EDIT DIRECTLY - changes will be overwritten
-# Edit manifests in @statics/, @web-services/ and run 'hostctl sync'
+/// Base Caddyfile template per SPEC-04 section 1.
+const BASE_CADDYFILE_HEADER: &str = "# hostctl base Caddyfile\n# This file is managed by hostctl - do not edit directly\n\n{\n    email {$ACME_EMAIL}\n    admin localhost:2019\n";
+const CADDY_STAGING_DIRECTIVE: &str =
+    "    acme_ca https://acme-staging-v02.api.letsencrypt.org/directory\n";
+const BASE_CADDYFILE_FOOTER: &str = "}\n\nimport /etc/caddy/generated/*.caddy\n";
 
-{
-    admin 127.0.0.1:2019
-    acme_email {{ACME_EMAIL}}
-    {{#if ACME_STAGING}}
-    acme_ca https://acme-staging-v02.api.letsencrypt.org/directory
-    {{/if}}
+fn render_base_caddyfile(config: &HostConfig) -> String {
+    let mut content = String::from(BASE_CADDYFILE_HEADER);
+    if config.acme_staging {
+        content.push_str(CADDY_STAGING_DIRECTIVE);
+    }
+    content.push_str(BASE_CADDYFILE_FOOTER);
+    content
 }
-
-import @config/generated/*.caddy
-"#;
-
-/// Base Caddyfile template with placeholders
-const BASE_CADDYFILE_TEMPLATE: &str = r#"# hostctl base Caddyfile
-# This file is managed by hostctl - do not edit directly
-
-{
-    admin 127.0.0.1:2019
-    acme_email {{ACME_EMAIL}}
-    {{#if ACME_STAGING}}
-    acme_ca https://acme-staging-v02.api.letsencrypt.org/directory
-    {{/if}}
-}
-
-# Import generated routes
-import @config/generated/routes.caddy
-"#;
 
 /// Initialize hostctl directory structure
 fn init_cmd(args: InitArgs, global: crate::cli::GlobalFlags) -> Result<()> {
@@ -150,11 +133,15 @@ fn init_cmd(args: InitArgs, global: crate::cli::GlobalFlags) -> Result<()> {
     // Create default networks
     create_default_networks(&root)?;
 
-    // Create base Caddyfile
-    create_base_caddyfile(&root)?;
-
-    // Create default host.json
+    // Create default host.json first so the base Caddyfile reflects ACME
+    // staging configuration (SPEC-04.R1).
     let config = ensure_host_config(&root, args.email)?;
+
+    // Create base Caddyfile
+    create_base_caddyfile(&root, &config)?;
+
+    // Install socket-activated Web UI systemd user units (SPEC-11).
+    let ui_units = crate::cli::ui::install_systemd_units(&root, &config)?;
 
     if !global.json {
         println!("✓ Created directory structure");
@@ -166,6 +153,9 @@ fn init_cmd(args: InitArgs, global: crate::cli::GlobalFlags) -> Result<()> {
         println!("  1. Review and edit {}", root.join("@config/host.json").display());
         println!("  2. Run 'hostctl doctor' to verify VPS prerequisites");
         println!("  3. Add apps with 'hostctl apps scan' or create manifests manually");
+        for unit in &ui_units {
+            println!("     Installed systemd unit: {}", unit.display());
+        }
     }
 
     Ok(())
@@ -192,7 +182,7 @@ fn create_directory_structure(root: &Path) -> Result<()> {
         ("@data/backups/mariadb", DEFAULT_DIR_MODE),
         // Runtime directories
         ("@runtime/locks", SECRET_DIR_MODE),
-        // Systemd unit staging directories
+        // Native systemd unit staging directories
         ("@units/networks", DEFAULT_DIR_MODE),
         ("@units/volumes", DEFAULT_DIR_MODE),
         ("@units/services", DEFAULT_DIR_MODE),
@@ -224,23 +214,11 @@ fn create_default_networks(root: &Path) -> Result<()> {
 }
 
 /// Create base Caddyfile
-fn create_base_caddyfile(root: &Path) -> Result<()> {
+fn create_base_caddyfile(root: &Path, config: &HostConfig) -> Result<()> {
     let caddyfile_path = root.join("@config/Caddyfile");
 
     if !caddyfile_path.exists() || global::should_force() {
-        // Use template with actual values from default config
-        let config = HostConfig::default();
-        let content = BASE_CADDYFILE_TEMPLATE
-            .replace("{{ACME_EMAIL}}", &config.acme_email)
-            .replace(
-                "{{#if ACME_STAGING}}",
-                if config.acme_staging { "" } else { "# " },
-            )
-            .replace(
-                "{{/if}}",
-                if config.acme_staging { "" } else { "# " },
-            );
-
+        let content = render_base_caddyfile(config);
         write_atomic(&caddyfile_path, content.as_bytes())?;
     }
 
@@ -393,7 +371,11 @@ fn check_runtime_version(runtime: &Runtime) -> Result<(bool, Option<String>)> {
             let text = String::from_utf8_lossy(&out.stdout);
             let first_line = text.lines().next().unwrap_or("").trim().to_string();
             let version = first_line.split_whitespace().find(|token| {
-                token.chars().next().map(|c| c.is_ascii_digit()).unwrap_or(false)
+                token
+                    .chars()
+                    .next()
+                    .map(|c| c.is_ascii_digit())
+                    .unwrap_or(false)
                     && token.contains('.')
             });
             let Some(version) = version else {
@@ -415,14 +397,13 @@ fn check_runtime_version(runtime: &Runtime) -> Result<(bool, Option<String>)> {
                 RuntimeKind::Podman => (4, 9),
                 RuntimeKind::Docker => (20, 10),
             };
-            let passed =
-                major > min_major || (major == min_major && minor >= min_minor);
+            let passed = major > min_major || (major == min_major && minor >= min_minor);
             Ok((
                 passed,
                 Some(format!(
                     "{}{} (requires {}.{} or newer)",
                     first_line,
-                    if passed { "" } else { " — too old" },
+                    if passed { "" } else { " - too old" },
                     min_major,
                     min_minor
                 )),
@@ -452,7 +433,9 @@ fn check_systemd_user() -> Result<(bool, Option<String>)> {
     match output {
         Ok(out) if out.status.success() => Ok((
             true,
-            Some("systemd --user works; units installed in ~/.config/systemd/user/".to_string()),
+            Some(
+                "systemd --user works; units installed in ~/.config/systemd/user/".to_string(),
+            ),
         )),
         Ok(out) => Ok((
             false,
@@ -680,21 +663,62 @@ fn check_ufw_rules() -> Result<(bool, Option<String>)> {
     }
 }
 
-/// Sync command (placeholder for Phase 2+)
-fn sync_cmd(_args: SyncArgs, global: crate::cli::GlobalFlags) -> Result<()> {
-    if global.dry_run {
-        if !global.json {
-            println!("DRY RUN: Would reconcile desired state with actual state");
+/// Sync command: reconcile desired manifests into registry, staged routes,
+/// native runtime systemd units and (when available) reload Caddy.
+fn sync_cmd(args: SyncArgs, global: crate::cli::GlobalFlags) -> Result<()> {
+    let dry_run = args.dry_run || global.dry_run;
+    if dry_run {
+        let root = crate::core::config::resolve_hostctl_root(global.root.as_deref())?;
+        let discovered = crate::discovery::DiscoveryManager::scan(&root)?;
+        if global.json {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "dryRun": true,
+                    "networks": discovered.networks.len(),
+                    "databases": discovered.databases.len(),
+                    "statics": discovered.statics.len(),
+                    "services": discovered.services.len(),
+                }))?
+            );
+        } else {
+            println!(
+                "DRY RUN: would reconcile {} network(s), {} database engine(s), {} static app(s), {} service(s)",
+                discovered.networks.len(),
+                discovered.databases.len(),
+                discovered.statics.len(),
+                discovered.services.len()
+            );
         }
+        return Ok(());
+    }
+
+    let ctx = HostContext::new(global.root.as_deref(), global.lock_timeout)?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| HostctlError::io_error(format!("Failed to start async runtime: {}", e)))?;
+    let summary = runtime.block_on(crate::web::sync::sync_root(&ctx.root, true))?;
+
+    if global.json {
+        println!("{}", serde_json::to_string_pretty(&summary)?);
     } else {
-        if !global.json {
-            println!("Reconciling state... (not yet implemented)");
+        println!(
+            "Synced: {} network(s), {} database engine(s), {} static app(s), {} service(s)",
+            summary.networks, summary.databases, summary.statics, summary.services
+        );
+        if summary.caddy_reloaded {
+            println!("Routes validated and Caddy reloaded.");
+        }
+        if let Some(err) = &summary.caddy_error {
+            eprintln!("Caddy reload failed: {}", err);
         }
     }
 
-    Err(HostctlError::Unsupported(
-        "Sync not yet implemented (Phase 2+)".to_string(),
-    ))
+    if let Some(err) = summary.caddy_error {
+        return Err(HostctlError::caddy_reload_failed(err));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -738,5 +762,23 @@ mod tests {
 
         let database = networks.iter().find(|n| n.name == "database").unwrap();
         assert!(database.internal);
+    }
+
+    #[test]
+    fn test_base_caddyfile_matches_spec04() {
+        let config = HostConfig::default();
+        let default = render_base_caddyfile(&config);
+        assert!(default.contains("email {$ACME_EMAIL}"));
+        assert!(default.contains("admin localhost:2019"));
+        assert!(default.contains("import /etc/caddy/generated/*.caddy"));
+        assert!(!default.contains("acme_ca"));
+        assert!(!default.contains("@config/generated"));
+
+        let mut staging = config;
+        staging.acme_staging = true;
+        let staged = render_base_caddyfile(&staging);
+        assert!(staged.contains(
+            "acme_ca https://acme-staging-v02.api.letsencrypt.org/directory"
+        ));
     }
 }
