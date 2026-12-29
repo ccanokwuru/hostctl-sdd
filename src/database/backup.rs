@@ -13,7 +13,7 @@ use crate::core::fs::{ensure_dir_default, SECRET_FILE_MODE};
 use crate::manifest::{BackupConfig, DatabaseEngine, DatabaseEngineManifest};
 
 use super::credentials::parse_env_value;
-use super::quadlet::resolve_host_path;
+use super::units::resolve_host_path;
 use super::runtime::DatabaseRuntime;
 use super::{backups_dir, container_name, engine_config_dir, mariadb, postgres};
 

@@ -1,7 +1,7 @@
 //! Cross-manifest conflict and integrity checks (SPEC-02.R4..R9).
 //!
 //! Validation is fail-closed: any violation returns `ValidationError`
-//! (exit code 2) so callers never update registry/Quadlet/Caddy state.
+//! (exit code 2) so callers never update registry/unit/Caddy state.
 
 use std::collections::{HashMap, HashSet};
 

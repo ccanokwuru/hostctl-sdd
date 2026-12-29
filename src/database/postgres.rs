@@ -8,7 +8,9 @@ use crate::manifest::{
     ResourceLimits, StorageConfig, StorageDriver, MANIFEST_SCHEMA_VERSION,
 };
 
-use super::quadlet::render_engine_container;
+use crate::runtime::Runtime;
+
+use super::units::render_engine_service_unit;
 
 pub const ENGINE_NAME: &str = "postgres";
 pub const DEFAULT_VERSION: &str = "17";
@@ -69,11 +71,16 @@ pub fn password_from_env(content: &str) -> Option<String> {
     super::credentials::parse_env_value(content, "POSTGRES_PASSWORD")
 }
 
-/// Render the Postgres Quadlet `.container` unit.
-pub fn render_quadlet(manifest: &DatabaseEngineManifest, root: &Path) -> Result<String> {
+/// Render the Postgres native systemd `.service` unit using the configured
+/// OCI runtime backend.
+pub fn render_service_unit(
+    manifest: &DatabaseEngineManifest,
+    root: &Path,
+    runtime: &Runtime,
+) -> Result<String> {
     if manifest.engine != DatabaseEngine::Postgres {
         return Err(HostctlError::validation(
-            "postgres::render_quadlet requires a postgres manifest".to_string(),
+            "postgres::render_service_unit requires a postgres manifest".to_string(),
         ));
     }
     let shared_buffers = manifest
@@ -92,7 +99,12 @@ pub fn render_quadlet(manifest: &DatabaseEngineManifest, root: &Path) -> Result<
     let exec = format!(
         "postgres -c shared_buffers={shared_buffers} -c max_connections={max_connections} -c work_mem={work_mem} -c maintenance_work_mem={maintenance_work_mem} -c effective_cache_size=256MB -c max_wal_size=512MB"
     );
-    render_engine_container(manifest, root, &exec)
+    render_engine_service_unit(manifest, root, &exec, runtime)
+}
+
+/// Backwards-compatible Podman-rendered alias.
+pub fn render_quadlet(manifest: &DatabaseEngineManifest, root: &Path) -> Result<String> {
+    render_service_unit(manifest, root, &Runtime::podman())
 }
 
 /// SQL to create/update a least-privilege login role (never superuser).
@@ -214,38 +226,44 @@ mod tests {
     }
 
     #[test]
-    fn render_quadlet_has_no_host_port_and_includes_tuning() {
+    fn render_service_unit_has_no_host_port_and_includes_tuning() {
         let manifest = default_manifest();
         let root = Path::new("/opt/host");
-        let unit = render_quadlet(&manifest, root).unwrap();
+        let unit = render_service_unit(&manifest, root, &Runtime::podman()).unwrap();
         assert!(unit.contains("# Managed by hostctl - DO NOT EDIT"));
         assert!(unit.contains("# hostctl-sha256:"));
-        assert!(unit.contains("ContainerName=hostctl-db-postgres"));
-        assert!(unit.contains("Image=docker.io/library/postgres:17-alpine"));
-        assert!(unit.contains("Network=hostctl-net-database.network"));
-        assert!(unit.contains("NetworkAlias=postgres"));
-        assert!(unit.contains("EnvironmentFile=/opt/host/@infrastructure/databases/postgres/deployment.env"));
-        assert!(unit.contains("Volume=/opt/host/@data/postgres:/var/lib/postgresql/data:Z"));
+        assert!(unit.contains("ExecStartPre=podman pull docker.io/library/postgres:17-alpine"));
+        assert!(unit.contains("ExecStart=podman run --name hostctl-db-postgres"));
+        assert!(unit.contains("--network hostctl-net-database"));
+        assert!(unit.contains("--network-alias postgres"));
+        assert!(unit.contains("--env-file /opt/host/@infrastructure/databases/postgres/deployment.env"));
+        assert!(unit.contains("-v /opt/host/@data/postgres:/var/lib/postgresql/data:Z"));
         assert!(unit.contains("-c shared_buffers=96MB"));
         assert!(unit.contains("-c max_connections=20"));
         assert!(unit.contains("-c work_mem=2MB"));
         assert!(unit.contains("-c maintenance_work_mem=32MB"));
         assert!(unit.contains("-c effective_cache_size=256MB"));
         assert!(unit.contains("-c max_wal_size=512MB"));
-        assert!(unit.contains("Memory=256m"));
-        assert!(unit.contains("PodmanArgs=--cpus=0.4"));
+        assert!(unit.contains("--memory 256m"));
+        assert!(unit.contains("--cpus 0.4"));
+        assert!(unit.contains("Wants=hostctl-net-database.service"));
         assert!(!unit.contains("PublishPort"));
         assert!(!unit.contains("-p 5432"));
+        assert!(!unit.contains("PodmanArgs="));
     }
 
     #[test]
-    fn render_quadlet_is_deterministic() {
+    fn render_service_unit_is_deterministic_and_docker_aware() {
         let manifest = default_manifest();
         let root = Path::new("/opt/host");
         assert_eq!(
-            render_quadlet(&manifest, root).unwrap(),
-            render_quadlet(&manifest, root).unwrap()
+            render_service_unit(&manifest, root, &Runtime::podman()).unwrap(),
+            render_service_unit(&manifest, root, &Runtime::podman()).unwrap()
         );
+        let docker = render_service_unit(&manifest, root, &Runtime::docker()).unwrap();
+        assert!(docker.contains("Environment=DOCKER_HOST=unix://%t/docker.sock"));
+        assert!(docker.contains("ExecStart=docker run --name hostctl-db-postgres"));
+        assert!(!docker.contains("podman"));
     }
 
     #[test]

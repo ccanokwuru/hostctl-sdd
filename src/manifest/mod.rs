@@ -79,7 +79,7 @@ pub fn validate_name(name: &str) -> Result<()> {
     Ok(())
 }
 
-/// Validate a Podman network name (SPEC-05.R2, network.schema.json).
+/// Validate an OCI network name (SPEC-05.R2, network.schema.json).
 pub fn validate_network_name(name: &str) -> Result<()> {
     if !NETWORK_NAME_RE.is_match(name) {
         return Err(HostctlError::validation(format!(

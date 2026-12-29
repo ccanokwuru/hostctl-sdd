@@ -50,7 +50,7 @@ pub struct GlobalFlags {
     name = "hostctl",
     version,
     about = "Lightweight VPS management tool (CLI + socket-activated Web UI)",
-    long_about = "hostctl manages containerized workloads on resource-constrained VPS using Podman Quadlet, Caddy, and systemd."
+    long_about = "hostctl manages containerized workloads on resource-constrained VPS using a rootless OCI runtime (Podman or Docker), native systemd user units, Caddy, and systemd."
 )]
 pub struct Cli {
     #[command(flatten)]

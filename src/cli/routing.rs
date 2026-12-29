@@ -112,7 +112,7 @@ fn validate_cmd(args: ValidateArgs, global: crate::cli::GlobalFlags) -> Result<(
     unsupported_yaml(args.format)?;
     let ctx = HostContext::new(global.root.as_deref(), global.lock_timeout)?;
     let compiled = compile_routes_from_root(&ctx.root)?;
-    let caddy = RealCaddyCli::new();
+    let caddy = RealCaddyCli::new(&ctx.runtime());
     block_on(validate_routes(&ctx.root, &compiled, &caddy))??;
 
     if global.json || matches!(args.format, OutputFormat::Json) {
@@ -135,7 +135,7 @@ fn reload_cmd(args: ReloadArgs, global: crate::cli::GlobalFlags) -> Result<()> {
 
     let ctx = HostContext::new(global.root.as_deref(), global.lock_timeout)?;
     let compiled = compile_routes_from_root(&ctx.root)?;
-    let caddy = RealCaddyCli::new();
+    let caddy = RealCaddyCli::new(&ctx.runtime());
 
     if global.dry_run {
         block_on(validate_routes(&ctx.root, &compiled, &caddy))??;

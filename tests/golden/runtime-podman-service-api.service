@@ -1,0 +1,18 @@
+# Managed by hostctl - DO NOT EDIT
+# hostctl-sha256: 54da9505e397f0b343941791de9e636dc4c5c987dc79b03aa6dff95fb24acb5b
+
+[Unit]
+Description=hostctl service api
+Wants=hostctl-net-public-web.service
+After=hostctl-net-public-web.service
+
+[Service]
+ExecStartPre=podman pull ghcr.io/example/api:1
+ExecStart=podman run --name hostctl-svc-api --network hostctl-net-public-web --network-alias api --env-file /opt/host/@web-services/api/deployment.env --memory 192m --cpus 0.5 ghcr.io/example/api:1
+ExecStop=-podman stop --time 10 hostctl-svc-api
+ExecStopPost=-podman rm -f hostctl-svc-api
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target

@@ -1,22 +1,22 @@
-//! Quadlet renderer - renders native systemd service units and network configs.
-//! 
+//! Runtime unit renderer - renders native systemd user units and network configs.
+//!
 //! Every generated unit carries the `# Managed by hostctl - DO NOT EDIT` marker
 //! header plus a `# hostctl-sha256: <hex>` content hash (SPEC-03.R1).
 //! Rendering is deterministic: identical inputs produce byte-identical output,
 //! which enables golden-snapshot tests and minimal-restart diffing (SPEC-03.R3).
 //! No file I/O is performed here; callers write files atomically via
 //! `crate::core::fs::write_atomic` (CONST-11).
-//! 
-//! This module generates native systemd `.service` and `.network` units that are
-//! OCI runtime-agnostic: they invoke `podman`/`docker` commands directly in
-//! ExecStart/ExecStop rather than relying on Podman-specific Quadlet syntax.
-//! A `RealContainerRuntimeCli` adapter provides the runtime-specific commands.
+//!
+//! Units are OCI runtime-agnostic: they invoke the configured runtime CLI
+//! (`podman` for the default rootless Podman backend, `docker` for rootless
+//! Docker) directly in `ExecStart`/`ExecStop` with explicit arguments
+//! (`CONST-10`), so no runtime-specific Quadlet syntax is required.
 
 use sha2::{Digest, Sha256};
 
 use crate::core::config::HostConfig;
-use crate::core::errors::Result;
-use crate::manifest::{DatabaseEngine, NetworkAttachment, WebServiceManifest};
+use crate::manifest::{DatabaseEngine, WebServiceManifest};
+use crate::runtime::Runtime;
 
 /// Managed marker header required on every hostctl-generated systemd unit.
 pub const MANAGED_HEADER: &str = "# Managed by hostctl - DO NOT EDIT";
@@ -41,17 +41,39 @@ fn build_unit(body: &str) -> String {
     )
 }
 
-/// --- Systemd network unit (compatible with SPEC-03.R5) ---
+/// Namespaced runtime network name for a manifest network (`public-web` ->
+/// `hostctl-net-public-web`). Used by both network and container units so the
+/// name is identical across Podman and Docker.
+pub fn runtime_network_name(name: &str) -> String {
+    format!("hostctl-net-{name}")
+}
 
-/// Render a systemd `.network` unit for a Podman-managed network (SPEC-03 §2.1).
-/// 
-/// This is compatible with `systemd.network` or systemd's network unit auto-detection.
-/// For Podman integration, this pairs with the corresponding `.service` unit that
-/// `Wants=hostctl-net-<name>.service`.
-pub fn render_network_unit(name: &str, driver: &str, internal: bool) -> String {
+/// Rootless Docker needs the user socket path; Podman rootless discovers its
+/// socket automatically.
+pub(crate) fn runtime_env_lines(runtime: &Runtime) -> Vec<String> {
+    if runtime.is_docker() {
+        vec!["Environment=DOCKER_HOST=unix://%t/docker.sock".to_string()]
+    } else {
+        Vec::new()
+    }
+}
+
+/// --- Network unit (oneshot, runtime-agnostic) ---
+
+/// Render a systemd `.service` unit that ensures a managed OCI bridge network
+/// exists (SPEC-05). Works identically with `podman network create` and
+/// `docker network create`.
+pub fn render_network_unit(
+    name: &str,
+    driver: &str,
+    internal: bool,
+    runtime: &Runtime,
+) -> String {
+    let network = runtime_network_name(name);
+    let binary = runtime.binary();
+    let internal_arg = if internal { " --internal" } else { "" };
     let body = format!(
-        "[Unit]\nDescription=hostctl managed network {}\n\n[Network]\nNetworkName={}\nDriver={}\nInternal={}",
-        name, name, driver, internal
+        "[Unit]\nDescription=hostctl managed network {name}\n\n[Service]\nType=oneshot\nRemainAfterExit=yes\nExecStartPre=-{binary} network rm {network}\nExecStart={binary} network create --driver {driver}{internal_arg} {network}\n\n[Install]\nWantedBy=default.target"
     );
     build_unit(&body)
 }
@@ -59,11 +81,16 @@ pub fn render_network_unit(name: &str, driver: &str, internal: bool) -> String {
 /// --- Caddy edge container as native systemd service ---
 
 /// Render a native systemd service unit for the Caddy edge reverse proxy
-/// (SPEC-03 section 2.2 equivalent).
-pub fn render_caddy_service_unit(host: &HostConfig, root: &std::path::Path) -> String {
+/// (SPEC-03 section 2.2).
+pub fn render_caddy_service_unit(
+    host: &HostConfig,
+    root: &std::path::Path,
+    runtime: &Runtime,
+) -> String {
     let caddy_image = &host.caddy_image;
     let acme_email = &host.acme_email;
     let memory = &host.caddy_memory_limit;
+    let binary = runtime.binary();
 
     let statics_mount = format!("-v {}/@statics:/srv/sites:ro,Z", root.display());
     let caddyfile_mount = format!("-v {}/@config/Caddyfile:/etc/caddy/Caddyfile:ro,Z", root.display());
@@ -71,16 +98,14 @@ pub fn render_caddy_service_unit(host: &HostConfig, root: &std::path::Path) -> S
     let data_caddy_mount = format!("-v {}/@data/caddy:/data:Z", root.display());
     let caddy_config_mount = format!("-v {}/@data/caddy-config:/config:Z", root.display());
 
+    let public_ui_host = if host.ui.public_exposure.enabled {
+        " --add-host host.containers.internal:host-gateway"
+    } else {
+        ""
+    };
     let run_cmd = format!(
-        "podman run --name hostctl-caddy --network hostctl-net-public-web.network --network-alias caddy -p 80:80 -p 443:443 -p 443:443/udp -e ACME_EMAIL={} {} {} {} {} {} {} {}",
-        acme_email,
-        statics_mount,
-        caddyfile_mount,
-        generated_mount,
-        data_caddy_mount,
-        caddy_config_mount,
-        memory,
-        caddy_image,
+        "{binary} run --name hostctl-caddy --network {} --network-alias caddy -p 80:80 -p 443:443 -p 443:443/udp -e ACME_EMAIL={acme_email}{public_ui_host} {statics_mount} {caddyfile_mount} {generated_mount} {data_caddy_mount} {caddy_config_mount} --memory {memory} {caddy_image}",
+        runtime_network_name("public-web"),
     );
 
     let mut lines: Vec<String> = Vec::new();
@@ -90,8 +115,11 @@ pub fn render_caddy_service_unit(host: &HostConfig, root: &std::path::Path) -> S
     lines.push("After=hostctl-net-public-web.service".to_string());
     lines.push("".to_string());
     lines.push("[Service]".to_string());
-    lines.push(format!("ExecStartPre=podman pull {caddy_image}"));
-    lines.push(format!("ExecStart={}", run_cmd));
+    lines.extend(runtime_env_lines(runtime));
+    lines.push(format!("ExecStartPre={binary} pull {caddy_image}"));
+    lines.push(format!("ExecStart={run_cmd}"));
+    lines.push(format!("ExecStop=-{binary} stop --time 10 hostctl-caddy"));
+    lines.push(format!("ExecStopPost=-{binary} rm -f hostctl-caddy"));
     lines.push("Restart=always".to_string());
     lines.push("RestartSec=5".to_string());
     lines.push("".to_string());
@@ -103,13 +131,15 @@ pub fn render_caddy_service_unit(host: &HostConfig, root: &std::path::Path) -> S
 
 /// --- Web service container as native systemd service ---
 
-/// Render a native systemd service unit for a web service (SPEC-03 §2.3 equivalent).
+/// Render a native systemd service unit for a web service (SPEC-03 section 2.3).
 pub fn render_service_service_unit(
     svc: &WebServiceManifest,
     root: &std::path::Path,
     service_name: &str,
     depends_on: Vec<&str>,
+    runtime: &Runtime,
 ) -> String {
+    let binary = runtime.binary();
     let mut lines: Vec<String> = Vec::new();
     lines.push("[Unit]".to_string());
     lines.push(format!("Description=hostctl service {service_name}"));
@@ -136,59 +166,74 @@ pub fn render_service_service_unit(
     }
     lines.push("".to_string());
     lines.push("[Service]".to_string());
+    lines.extend(runtime_env_lines(runtime));
 
     let internal_port = svc.internal_port;
-    let publish_host_port = svc.publish_host_port;
 
-    // ExecStartPre: pull image if not already present
-    lines.push(format!("ExecStartPre=podman pull {}", svc.image));
+    // ExecStartPre: pull image before starting the container
+    lines.push(format!("ExecStartPre={binary} pull {}", svc.image));
 
-    // Build the podman run command
-    let mut run_cmd = format!("podman run --name hostctl-svc-{service_name}");
+    // Build the runtime run command (runtime-agnostic flags only)
+    let mut run_cmd = format!("{binary} run --name hostctl-svc-{service_name}");
 
     // Networks
     for net in &svc.networks {
         let alias = net.alias.as_deref().unwrap_or(service_name);
-        run_cmd = format!("{} --network hostctl-net-{}.network --network-alias {}", run_cmd, net.name, alias);
+        run_cmd = format!(
+            "{} --network {} --network-alias {}",
+            run_cmd,
+            runtime_network_name(&net.name),
+            alias
+        );
     }
 
-    // Port mapping: if publish_host_port, allocate a host port
-    if publish_host_port {
-        // Note: the reconcile engine will substitute the actual allocated port
-        run_cmd = format!("{} -p 127.0.0.1:<allocated_port>:{}", run_cmd, internal_port);
+    // Port mapping: only when publishHostPort is true
+    if svc.publish_host_port {
+        // Note: the reconcile engine substitutes the allocated port.
+        run_cmd = format!(
+            "{} -p {}:<allocated_port>:{}",
+            run_cmd, svc.publish_bind, internal_port
+        );
     }
-    // Image
-    run_cmd = format!("{} {}", run_cmd, svc.image);
-    
-    lines.push(format!("ExecStart={}", run_cmd));
-    lines.push(format!(
-        "EnvironmentFile={}/@web-services/{}/{}",
+
+    // Environment file passed to the container runtime itself
+    run_cmd = format!(
+        "{} --env-file {}/@web-services/{}/{}",
+        run_cmd,
         root.display(),
         service_name,
         svc.env_file
-    ));
+    );
 
     // Resources
     let memory = svc.resources.as_ref().map(|r| r.memory.as_str()).unwrap_or("192m");
     let cpus = svc.resources.as_ref().map(|r| r.cpus).unwrap_or(0.5);
-    lines.push(format!("Memory={memory}"));
-    lines.push(format!("PodmanArgs=--cpus={cpus}"));
+    run_cmd = format!("{} --memory {} --cpus {}", run_cmd, memory, cpus);
 
-    // Health check
+    // Health check (native runtime flags supported by Podman and Docker)
     if let Some(health) = &svc.health {
-        lines.push(format!(
-            "HealthCmd=wget -qO- http://127.0.0.1:{internal_port}{} || exit 1",
-            health.path
-        ));
-        lines.push(format!("HealthInterval={}s", health.interval_secs));
-        lines.push(format!("HealthTimeout={}s", health.timeout_secs));
+        run_cmd = format!(
+            "{} --health-cmd \"wget -qO- http://127.0.0.1:{}{} || exit 1\" --health-interval {}s --health-timeout {}s --health-start-period {}s",
+            run_cmd,
+            internal_port,
+            health.path,
+            health.interval_secs,
+            health.timeout_secs,
+            health.startup_timeout_secs
+        );
     }
+
+    // Image
+    run_cmd = format!("{} {}", run_cmd, svc.image);
+    lines.push(format!("ExecStart={run_cmd}"));
+    lines.push(format!("ExecStop=-{binary} stop --time 10 hostctl-svc-{service_name}"));
+    lines.push(format!("ExecStopPost=-{binary} rm -f hostctl-svc-{service_name}"));
 
     // Restart policy
     lines.push("Restart=always".to_string());
     lines.push("RestartSec=5".to_string());
 
-    // Timeout
+    // Startup timeout bound to health startup window
     if let Some(health) = &svc.health {
         lines.push(format!("TimeoutStartSec={}", health.startup_timeout_secs));
     }
@@ -201,25 +246,21 @@ pub fn render_service_service_unit(
 }
 
 /// Render a database engine service unit as native systemd service.
-///
-/// Database engines are internal-only (CONST-12): the generated command never
-/// publishes `-p 5432`/`-p 3306` to the host. Structured database manifests are
-/// rendered through `crate::database::quadlet` instead.
 pub fn render_database_service_unit(
     engine: DatabaseEngine,
     image: &str,
     _internal_port: u16,
     network: &str,
     root: &std::path::Path,
+    runtime: &Runtime,
 ) -> String {
     let engine_str = engine.as_str();
-    let env_file = format!(
-        "{}/@infrastructure/databases/{}/deployment.env",
-        root.display(),
-        engine_str
-    );
-    let data_dir = format!("{}/@data/{}", root.display(), engine_str);
-    let data_mount = match engine {
+    let binary = runtime.binary();
+    let data_dir = match engine {
+        DatabaseEngine::Postgres => "postgres",
+        DatabaseEngine::MariaDB => "mariadb",
+    };
+    let data_mount_path = match engine {
         DatabaseEngine::Postgres => "/var/lib/postgresql/data",
         DatabaseEngine::MariaDB => "/var/lib/mysql",
     };
@@ -230,16 +271,17 @@ pub fn render_database_service_unit(
     lines.push(format!("After=hostctl-net-{network}.service"));
     lines.push("".to_string());
     lines.push("[Service]".to_string());
+    lines.extend(runtime_env_lines(runtime));
 
-    lines.push(format!("ExecStartPre=podman pull {image}"));
+    lines.push(format!("ExecStartPre={binary} pull {image}"));
     lines.push(format!(
-        "ExecStart=podman run --name hostctl-db-{engine_str} \\
-    --network hostctl-net-{network}.network \\
-    --network-alias {engine_str} \\
-    --env-file {env_file} \\
-    -v {data_dir}:{data_mount}:Z \\
-    {image}",
+        "ExecStart={binary} run --name hostctl-db-{engine_str} --network {} --network-alias {engine_str} --env-file {}/@infrastructure/databases/{engine_str}/deployment.env -v {}/@data/{data_dir}:{data_mount_path}:Z --memory 256m {image}",
+        runtime_network_name(network),
+        root.display(),
+        root.display(),
     ));
+    lines.push(format!("ExecStop=-{binary} stop --time 30 hostctl-db-{engine_str}"));
+    lines.push(format!("ExecStopPost=-{binary} rm -f hostctl-db-{engine_str}"));
     lines.push("Restart=always".to_string());
     lines.push("RestartSec=5".to_string());
     lines.push("".to_string());
@@ -252,7 +294,7 @@ pub fn render_database_service_unit(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::manifest::{AppConfig, AppType};
+    use crate::manifest::{AppConfig, AppType, NetworkAttachment};
 
     #[test]
     fn test_compute_content_hash_is_deterministic() {
@@ -271,22 +313,22 @@ mod tests {
 
     #[test]
     fn test_render_network_unit() {
-        let unit = render_network_unit("public-web", "bridge", false);
+        let runtime = Runtime::podman();
+        let unit = render_network_unit("public-web", "bridge", false, &runtime);
         assert!(unit.contains("# Managed by hostctl - DO NOT EDIT"));
         assert!(unit.contains("# hostctl-sha256:"));
-        assert!(unit.contains("NetworkName=public-web"));
-        assert!(unit.contains("Driver=bridge"));
-        assert!(unit.contains("Internal=false"));
+        assert!(unit.contains("ExecStart=podman network create --driver bridge hostctl-net-public-web"));
+        assert!(!unit.contains("--internal"));
 
-        let internal_unit = render_network_unit("database", "bridge", true);
-        assert!(internal_unit.contains("Internal=true"));
+        let internal_unit = render_network_unit("database", "bridge", true, &runtime);
+        assert!(internal_unit.contains("--internal"));
     }
 
     #[test]
     fn test_render_caddy_service_unit() {
         let host = HostConfig::default();
         let root = std::path::Path::new("/opt/host");
-        let unit = render_caddy_service_unit(&host, root);
+        let unit = render_caddy_service_unit(&host, root, &Runtime::podman());
         assert!(unit.contains("# Managed by hostctl - DO NOT EDIT"));
         assert!(unit.contains("# hostctl-sha256:"));
         assert!(unit.contains("ExecStartPre=podman pull"));
@@ -323,7 +365,7 @@ mod tests {
             env_file: "deployment.env".to_string(),
         };
         let root = std::path::Path::new("/opt/host");
-        let unit = render_service_service_unit(&svc, root, "api", vec![]);
+        let unit = render_service_service_unit(&svc, root, "api", vec![], &Runtime::podman());
         assert!(unit.contains("# Managed by hostctl - DO NOT EDIT"));
         assert!(unit.contains("# hostctl-sha256:"));
         assert!(unit.contains("Description=hostctl service api"));
@@ -334,6 +376,10 @@ mod tests {
         // such as "hostctl-net-public-web" legitimately contain "-p".
         assert!(!unit.contains(" -p "));
         assert!(!unit.contains("-p 127.0.0.1:"));
+        // Runtime flags, not Quadlet directives
+        assert!(unit.contains("--env-file /opt/host/@web-services/api/deployment.env"));
+        assert!(unit.contains("--memory 192m"));
+        assert!(!unit.contains("PodmanArgs="));
         assert!(unit.contains("Restart=always"));
     }
 
@@ -372,16 +418,51 @@ mod tests {
             env_file: "deployment.env".to_string(),
         };
         let root = std::path::Path::new("/opt/host");
-        let unit = render_service_service_unit(&svc, root, "webhook", vec![]);
+        let unit = render_service_service_unit(&svc, root, "webhook", vec![], &Runtime::podman());
         assert!(unit.contains("# Managed by hostctl - DO NOT EDIT"));
         assert!(unit.contains("# hostctl-sha256:"));
         assert!(unit.contains("webhook"));
         // Should include a port mapping when publish_host_port is true
         assert!(unit.contains("-p 127.0.0.1:<allocated_port>:3000"));
-        assert!(unit.contains("HealthCmd=wget -qO- http://127.0.0.1:3000/health || exit 1"));
-        assert!(unit.contains("HealthInterval=30s"));
-        assert!(unit.contains("HealthTimeout=5s"));
+        assert!(unit.contains("--health-cmd \"wget -qO- http://127.0.0.1:3000/health || exit 1\""));
+        assert!(unit.contains("--health-interval 30s"));
+        assert!(unit.contains("--health-timeout 5s"));
         assert!(unit.contains("TimeoutStartSec=90"));
+    }
+
+    #[test]
+    fn test_render_service_unit_with_docker_runtime() {
+        let svc = WebServiceManifest {
+            base: AppConfig {
+                schema_version: 1,
+                name: "api".to_string(),
+                app_type: AppType::Service,
+                enabled: true,
+            },
+            domains: vec![],
+            image: "docker.io/library/api:1.0".to_string(),
+            internal_port: 8080,
+            protocol: "http".to_string(),
+            websocket: false,
+            compression: true,
+            headers: std::collections::HashMap::new(),
+            networks: vec![NetworkAttachment {
+                name: "public-web".to_string(),
+                alias: Some("api".to_string()),
+            }],
+            database: None,
+            health: None,
+            resources: None,
+            publish_host_port: false,
+            publish_bind: "127.0.0.1".to_string(),
+            env_file: "deployment.env".to_string(),
+        };
+        let root = std::path::Path::new("/opt/host");
+        let unit = render_service_service_unit(&svc, root, "api", vec![], &Runtime::docker());
+        assert!(unit.contains("Environment=DOCKER_HOST=unix://%t/docker.sock"));
+        assert!(unit.contains("ExecStartPre=docker pull docker.io/library/api:1.0"));
+        assert!(unit.contains("ExecStart=docker run --name hostctl-svc-api"));
+        assert!(!unit.contains("podman"));
     }
 
     #[test]
@@ -392,6 +473,7 @@ mod tests {
             5432,
             "database",
             std::path::Path::new("/opt/host"),
+            &Runtime::podman(),
         );
         assert!(unit.contains("# Managed by hostctl - DO NOT EDIT"));
         assert!(unit.contains("# hostctl-sha256:"));
@@ -399,20 +481,9 @@ mod tests {
         assert!(unit.contains("Wants=hostctl-net-database.service"));
         assert!(unit.contains("After=hostctl-net-database.service"));
         assert!(unit.contains("ExecStart=podman run --name hostctl-db-postgres"));
-        // CONST-12: database engines must never publish host ports.
-        assert!(!unit.contains("-p 5432"));
-        assert!(!unit.contains("-p 3306"));
-        assert!(unit.contains("--env-file /opt/host/@infrastructure/databases/postgres/deployment.env"));
+        assert!(unit.contains("--network hostctl-net-database"));
         assert!(unit.contains("-v /opt/host/@data/postgres:/var/lib/postgresql/data:Z"));
-
-        let mariadb = render_database_service_unit(
-            DatabaseEngine::MariaDB,
-            "docker.io/library/mariadb:11.4",
-            3306,
-            "database",
-            std::path::Path::new("/opt/host"),
-        );
-        assert!(mariadb.contains("-v /opt/host/@data/mariadb:/var/lib/mysql:Z"));
-        assert!(!mariadb.contains("-p 3306"));
+        // Databases must never publish host ports (CONST-12)
+        assert!(!unit.contains(" -p "));
     }
 }

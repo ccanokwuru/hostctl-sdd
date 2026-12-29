@@ -14,21 +14,18 @@ use crate::manifest::{
 
 use super::backup::effective_backup_config;
 use super::guard::check_second_engine_guard;
-use super::quadlet::{
-    container_filename, render_database_container, render_network_container, service_name,
-};
 use super::runtime::DatabaseRuntime;
 use super::timer::{
-    quadlet_user_dir, systemd_user_dir, timer_unit_name, write_backup_units_to,
-    TimerInstallResult,
+    systemd_user_dir, timer_unit_name, write_backup_units_to, TimerInstallResult,
+};
+use super::units::{
+    render_database_service_unit, render_network_unit, service_name, service_unit_filename,
 };
 use super::{engine_config_dir, engine_manifest_path, mariadb, postgres, save_engine_manifest};
 
-/// Target directories for staged and installed Quadlet/systemd units.
+/// Target directory for installed native systemd user units.
 #[derive(Debug, Clone)]
 pub struct DatabaseDirs {
-    /// Rootless Podman Quadlet directory (`~/.config/containers/systemd`).
-    pub quadlet_dir: PathBuf,
     /// User systemd unit directory (`~/.config/systemd/user`).
     pub systemd_user_dir: PathBuf,
 }
@@ -36,7 +33,6 @@ pub struct DatabaseDirs {
 impl Default for DatabaseDirs {
     fn default() -> Self {
         Self {
-            quadlet_dir: quadlet_user_dir(),
             systemd_user_dir: systemd_user_dir(),
         }
     }
@@ -47,7 +43,7 @@ impl Default for DatabaseDirs {
 pub struct InstallOptions {
     /// Allow installing a second engine on a low-RAM host (SPEC-06.R3).
     pub force: bool,
-    /// Validate and plan without mutating files or systemd/Podman.
+    /// Validate and plan without mutating files, systemd, or the OCI runtime.
     pub dry_run: bool,
     /// Path/command for `hostctl` used in the backup timer service unit.
     pub hostctl_bin: String,
@@ -79,7 +75,7 @@ pub struct InstallResult {
     pub image: String,
     pub manifest_path: String,
     pub env_path: String,
-    pub quadlet_path: String,
+    pub unit_path: String,
     pub unit: String,
     pub timer: Option<TimerInstallResult>,
     pub warning: Option<String>,
@@ -169,7 +165,7 @@ pub fn install_engine(
     install_engine_with_dirs(root, host_config, engine, runtime, options, &dirs)
 }
 
-/// Like [`install_engine`] but with explicit Quadlet/systemd target directories.
+/// Like [`install_engine`] but with explicit unit/systemd target directories.
 pub fn install_engine_with_dirs(
     root: &Path,
     host_config: &HostConfig,
@@ -198,18 +194,19 @@ pub fn install_engine_with_dirs(
     let engine_str = engine.as_str();
     let manifest_path = engine_manifest_path(root, engine_str);
     let env_path = engine_config_dir(root, engine).join("deployment.env");
-    let data_dir = PathBuf::from(super::quadlet::resolve_host_path(
+    let data_dir = PathBuf::from(super::units::resolve_host_path(
         root,
         &manifest.storage.host_path,
     ));
 
     // Render everything up-front so validation failures do not mutate disk.
-    let container_unit = render_database_container(&manifest, root)?;
+    let oci_runtime = host_config.runtime.resolve();
+    let container_unit = render_database_service_unit(&manifest, root, &oci_runtime)?;
     let _network_manifest_path =
         ensure_internal_network_manifest(root, &manifest.network, options.dry_run)?;
-    let network_unit = render_network_container(&manifest.network, "bridge", true, host_config);
-    let container_file = container_filename(engine);
-    let network_file = format!("hostctl-net-{}.network", manifest.network);
+    let network_unit = render_network_unit(&manifest.network, "bridge", true, &oci_runtime);
+    let container_file = service_unit_filename(engine);
+    let network_file = format!("hostctl-net-{}.service", manifest.network);
     let unit = service_name(engine);
 
     let mut effective_manifest = manifest.clone();
@@ -223,8 +220,8 @@ pub fn install_engine_with_dirs(
             image: manifest.image.clone(),
             manifest_path: manifest_path.to_string_lossy().into_owned(),
             env_path: env_path.to_string_lossy().into_owned(),
-            quadlet_path: dirs
-                .quadlet_dir
+            unit_path: dirs
+                .systemd_user_dir
                 .join(&container_file)
                 .to_string_lossy()
                 .into_owned(),
@@ -257,36 +254,26 @@ pub fn install_engine_with_dirs(
     }
     ensure_dir_default(&data_dir)?;
 
-    // Staged Quadlet copies under @quadlet/ + installed user Quadlet dir.
-    let staged_services = root.join("@quadlet/services");
-    let staged_networks = root.join("@quadlet/networks");
+    // Staged native systemd unit copies under @units/ + installed user systemd dir.
+    let staged_services = root.join("@units/services");
+    let staged_networks = root.join("@units/networks");
     ensure_dir_default(&staged_services)?;
     ensure_dir_default(&staged_networks)?;
-    ensure_dir_default(&dirs.quadlet_dir)?;
+    ensure_dir_default(&dirs.systemd_user_dir)?;
 
     write_atomic(
         &staged_networks.join(&network_file),
         network_unit.as_bytes(),
     )?;
     write_atomic(
-        &dirs.quadlet_dir.join(&network_file),
+        &dirs.systemd_user_dir.join(&network_file),
         network_unit.as_bytes(),
     )?;
     write_atomic(&staged_services.join(&container_file), container_unit.as_bytes())?;
     write_atomic(
-        &dirs.quadlet_dir.join(&container_file),
+        &dirs.systemd_user_dir.join(&container_file),
         container_unit.as_bytes(),
     )?;
-
-    // Named volume unit when manifest.storage.driver == "volume".
-    if super::quadlet::uses_named_volume(&manifest) {
-        let volume_unit = super::quadlet::render_data_volume(&manifest);
-        let volume_file = format!("hostctl-db-{}-data.volume", engine_str);
-        let staged_volumes = root.join("@quadlet/volumes");
-        ensure_dir_default(&staged_volumes)?;
-        write_atomic(&staged_volumes.join(&volume_file), volume_unit.as_bytes())?;
-        write_atomic(&dirs.quadlet_dir.join(&volume_file), volume_unit.as_bytes())?;
-    }
 
     // Backup timer/service units (SPEC-06.R10).
     let timer = if timer_enabled {
@@ -312,8 +299,8 @@ pub fn install_engine_with_dirs(
         image: manifest.image.clone(),
         manifest_path: manifest_path.to_string_lossy().into_owned(),
         env_path: env_path.to_string_lossy().into_owned(),
-        quadlet_path: dirs
-            .quadlet_dir
+        unit_path: dirs
+            .systemd_user_dir
             .join(&container_file)
             .to_string_lossy()
             .into_owned(),
@@ -370,7 +357,6 @@ mod tests {
 
     fn test_dirs(temp: &TempDir) -> DatabaseDirs {
         DatabaseDirs {
-            quadlet_dir: temp.path().join("quadlet"),
             systemd_user_dir: temp.path().join("systemd-user"),
         }
     }
@@ -414,25 +400,26 @@ mod tests {
             assert_eq!(mode, 0o600);
         }
 
-        let unit = fs::read_to_string(dirs.quadlet_dir.join("hostctl-db-postgres.container"))
+        let unit = fs::read_to_string(dirs.systemd_user_dir.join("hostctl-db-postgres.service"))
             .unwrap();
-        assert!(unit.contains("ContainerName=hostctl-db-postgres"));
-        assert!(unit.contains("Network=hostctl-net-database.network"));
+        assert!(unit.contains("ExecStart=podman run --name hostctl-db-postgres"));
+        assert!(unit.contains("--network hostctl-net-database"));
         assert!(!unit.contains("PublishPort"));
+        assert!(!unit.contains(" -p "));
         assert!(root
-            .join("@quadlet/services/hostctl-db-postgres.container")
+            .join("@units/services/hostctl-db-postgres.service")
             .is_file());
         assert!(root.join("@networks/database.json").is_file());
         assert!(dirs
-            .quadlet_dir
-            .join("hostctl-net-database.network")
+            .systemd_user_dir
+            .join("hostctl-net-database.service")
             .is_file());
         assert!(dirs
             .systemd_user_dir
             .join("hostctl-db-backup-postgres.timer")
             .is_file());
         assert!(root
-            .join("@quadlet/timers/hostctl-db-backup-postgres.service")
+            .join("@units/timers/hostctl-db-backup-postgres.service")
             .is_file());
         assert_eq!(runtime.pull_calls.lock().unwrap().as_slice(), &[postgres::DEFAULT_IMAGE]);
         assert_eq!(*runtime.daemon_reload_calls.lock().unwrap(), 1);

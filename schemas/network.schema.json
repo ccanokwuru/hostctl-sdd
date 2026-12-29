@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://hostctl.local/schemas/network.schema.json",
   "title": "NamedNetworkManifest",
-  "description": "Manifest for named Podman networks under @networks/<name>.json",
+  "description": "Manifest for named OCI bridge networks under @networks/<name>.json",
   "type": "object",
   "additionalProperties": false,
   "required": ["schemaVersion", "name", "driver", "internal", "enabled"],
