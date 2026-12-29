@@ -75,6 +75,9 @@ Containers are managed via **native systemd user units** that invoke the configu
 # Install (one shell script, no build tools needed)
 curl -fsSL https://hostctl.dev/install.sh | sh
 
+# Or install directly from GitHub
+curl -fsSL https://raw.githubusercontent.com/ccanokwuru/hostctl-sdd/main/scripts/install-vps.sh | sh
+
 # Bootstrap a new VPS (creates /opt/host layout)
 hostctl init
 
