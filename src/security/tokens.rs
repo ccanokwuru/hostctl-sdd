@@ -14,7 +14,7 @@ use sha2::{Digest, Sha256};
 
 use crate::core::errors::{HostctlError, Result};
 use crate::core::fs::{ensure_secret_dir, write_secret};
-use crate::core::lock::{acquire_exclusive_lock, DEFAULT_LOCK_TIMEOUT_SECS};
+use crate::core::lock::acquire_exclusive_lock;
 use crate::manifest::validate_name;
 
 use super::constant_time_eq;
@@ -252,7 +252,14 @@ pub fn verify_token(root: &Path, raw: &str) -> Result<Option<TokenRecord>> {
     if !constant_time_eq(digest.as_bytes(), record.sha256.as_bytes()) {
         return Ok(None);
     }
-    let updated = record_token_use(root, &record.id)?;
+    // `lastUsedAt` is a best-effort diagnostic; lock contention must not turn
+    // a valid credential into a 409/error response. Mutations still serialize
+    // on the host lock when it is available.
+    let updated = match record_token_use(root, &record.id) {
+        Ok(updated) => updated,
+        Err(HostctlError::LockContention(_)) => None,
+        Err(err) => return Err(err),
+    };
     Ok(Some(updated.unwrap_or(record)))
 }
 
@@ -260,7 +267,7 @@ pub fn verify_token(root: &Path, raw: &str) -> Result<Option<TokenRecord>> {
 pub fn record_token_use(root: &Path, id: &str) -> Result<Option<TokenRecord>> {
     // `lastUsedAt` is a persistent mutation, so serialize it with the host
     // lock (CONST-11); callers do not hold the lock when verifying tokens.
-    let _guard = acquire_exclusive_lock(root, DEFAULT_LOCK_TIMEOUT_SECS)?;
+    let _guard = acquire_exclusive_lock(root, 0)?;
     let mut tokens = load_tokens(root)?;
     let Some(record) = tokens.tokens.iter_mut().find(|t| t.id == id) else {
         return Ok(None);

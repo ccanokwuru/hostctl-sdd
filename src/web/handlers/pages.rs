@@ -16,9 +16,15 @@ use crate::core::config::{
 use crate::core::errors::{HostctlError, Result};
 use crate::core::fs::{ensure_dir_default, write_atomic};
 use crate::deploy::resolve_current_release;
-use crate::deploy::StaticDeployer;
+use crate::deploy::{
+    load_service_history, ServiceDeployResult, ServiceDeployTiming, ServiceDeployer,
+    ServiceRollbackResult, StaticDeployer,
+};
 use crate::discovery::DiscoveryManager;
 use crate::manifest::{validate_name, validate_network_name};
+use crate::runtime::{
+    ContainerRuntimeCli, RealContainerRuntimeCli, RealSystemdUserCli, SystemdUserCli,
+};
 use crate::security::session::Session;
 use crate::web::assets::asset_urls;
 use crate::web::env::{env_file_path, merge_updates, parse_env, read_env, render_env, validate_env_entry, write_env};
@@ -118,6 +124,94 @@ fn status_from_err(err: &HostctlError) -> StatusCode {
     error_status(err)
 }
 
+async fn run_service_deploy(
+    state: &AppState,
+    name: &str,
+    tag: Option<&str>,
+    dry_run: bool,
+) -> Result<ServiceDeployResult> {
+    let root = state.root().to_path_buf();
+    let config = state.load_config()?;
+    let systemd_user_dir = state
+        .inner
+        .systemd_user_dir_override
+        .clone()
+        .unwrap_or_else(crate::database::timer::systemd_user_dir);
+    let runtime_desc = config.runtime.resolve();
+    let real_runtime;
+    let runtime: &dyn ContainerRuntimeCli = match state.inner.service_runtime_override.as_deref() {
+        Some(runtime) => runtime,
+        None => {
+            real_runtime = RealContainerRuntimeCli::new(&runtime_desc);
+            &real_runtime
+        }
+    };
+    let real_systemd;
+    let systemd: &dyn SystemdUserCli = match state.inner.service_systemd_override.as_deref() {
+        Some(systemd) => systemd,
+        None => {
+            real_systemd = RealSystemdUserCli::new();
+            &real_systemd
+        }
+    };
+    ServiceDeployer::deploy(
+        &root,
+        name,
+        tag,
+        &config,
+        runtime,
+        systemd,
+        &systemd_user_dir,
+        dry_run,
+    )
+    .await
+}
+
+async fn run_service_rollback(
+    state: &AppState,
+    name: &str,
+    target: Option<&str>,
+    dry_run: bool,
+) -> Result<ServiceRollbackResult> {
+    let root = state.root().to_path_buf();
+    let config = state.load_config()?;
+    let systemd_user_dir = state
+        .inner
+        .systemd_user_dir_override
+        .clone()
+        .unwrap_or_else(crate::database::timer::systemd_user_dir);
+    let runtime_desc = config.runtime.resolve();
+    let real_runtime;
+    let runtime: &dyn ContainerRuntimeCli = match state.inner.service_runtime_override.as_deref() {
+        Some(runtime) => runtime,
+        None => {
+            real_runtime = RealContainerRuntimeCli::new(&runtime_desc);
+            &real_runtime
+        }
+    };
+    let real_systemd;
+    let systemd: &dyn SystemdUserCli = match state.inner.service_systemd_override.as_deref() {
+        Some(systemd) => systemd,
+        None => {
+            real_systemd = RealSystemdUserCli::new();
+            &real_systemd
+        }
+    };
+    let timing = ServiceDeployTiming::default();
+    ServiceDeployer::rollback(
+        &root,
+        name,
+        target,
+        &config,
+        runtime,
+        systemd,
+        &systemd_user_dir,
+        dry_run,
+        &timing,
+    )
+    .await
+}
+
 async fn render_detail(
     state: &AppState,
     session: &Session,
@@ -172,6 +266,16 @@ async fn render_detail(
                 .as_ref()
                 .map(|h| h.path.clone())
                 .unwrap_or_default();
+            let current_release = manifest.image.clone();
+            let releases: Vec<ReleaseRow> = load_service_history(state.root(), name)
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|record| record.status == "healthy")
+                .map(|record| ReleaseRow {
+                    current: record.tag_or_digest == manifest.image,
+                    id: record.tag_or_digest,
+                })
+                .collect();
             let view = AppView {
                 name: manifest.base.name.clone(),
                 kind_label: "service".to_string(),
@@ -190,7 +294,7 @@ async fn render_detail(
                 health_path,
                 env_file: manifest.env_file.clone(),
             };
-            (view, Vec::new(), "none".to_string())
+            (view, releases, current_release)
         }
     };
     let template = AppDetailTemplate {
@@ -710,6 +814,28 @@ pub async fn app_rollback_post(
         .get("release")
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
+    let is_service = matches!(load_manifest(state.root(), &name), Ok(ManifestKind::Service(_)));
+
+    if is_service {
+        let result = run_service_rollback(&state, &name, release.as_deref(), false).await;
+        drop(lock);
+        return match result {
+            Ok(result) => {
+                let _ = sync_root(state.root(), false).await;
+                audit_ui(state.root(), &session, "app.rollback", &name, "ok");
+                redirect_flash(
+                    &format!("/apps/{}", name),
+                    &format!("Rolled back to image {}", result.image),
+                )
+            }
+            Err(err) => {
+                audit_ui(state.root(), &session, "app.rollback", &name, "failure");
+                let status = status_from_err(&err);
+                render_detail(&state, &session, &name, Some(err.to_string()), None, status).await
+            }
+        };
+    }
+
     let root = state.root().to_path_buf();
     let app = name.clone();
     let result = tokio::task::spawn_blocking(move || {
@@ -833,19 +959,92 @@ pub async fn app_deploy_post(
         Err(err) => return error_page(error_status(&err), &err.to_string()),
     };
 
+    let headers = request.headers().clone();
     if matches!(kind, ManifestKind::Service(_)) {
-        return render_detail(
-            &state,
-            &session,
-            &name,
-            Some("Service image deployment is not available through the UI yet".to_string()),
-            None,
-            StatusCode::NOT_IMPLEMENTED,
+        let form = match <Form<HashMap<String, String>> as FromRequest<AppState>>::from_request(
+            request, &state,
         )
-        .await;
+        .await
+        {
+            Ok(form) => form,
+            Err(_) => {
+                return render_detail(
+                    &state,
+                    &session,
+                    &name,
+                    Some("Invalid service deploy form".to_string()),
+                    None,
+                    StatusCode::BAD_REQUEST,
+                )
+                .await
+            }
+        };
+        if !csrf_valid(&session, &headers, form.get("_csrf").map(String::as_str)) {
+            audit_ui(state.root(), &session, "app.deploy", &name, "csrf_rejected");
+            return fragment(
+                StatusCode::FORBIDDEN,
+                "alert error",
+                "CSRF validation failed",
+            );
+        }
+        let Some(tag) = form
+            .get("tag")
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+        else {
+            return render_detail(
+                &state,
+                &session,
+                &name,
+                Some("Image tag is required".to_string()),
+                None,
+                StatusCode::BAD_REQUEST,
+            )
+            .await;
+        };
+        let _guard = state.begin_mutation();
+        let lock = match try_lock(&state, "deploy service") {
+            Ok(lock) => lock,
+            Err(err) => {
+                return render_detail(
+                    &state,
+                    &session,
+                    &name,
+                    Some(err.to_string()),
+                    None,
+                    error_status(&err),
+                )
+                .await
+            }
+        };
+        let result = run_service_deploy(&state, &name, Some(tag.as_str()), false).await;
+        drop(lock);
+        return match result {
+            Ok(result) => {
+                let _ = sync_root(state.root(), false).await;
+                audit_ui(state.root(), &session, "app.deploy", &name, "ok");
+                redirect_flash(
+                    &format!("/apps/{}", name),
+                    &format!("Deployed image {}", result.image),
+                )
+            }
+            Err(err) => {
+                audit_ui(state.root(), &session, "app.deploy", &name, "failure");
+                let status = error_status(&err);
+                render_detail(
+                    &state,
+                    &session,
+                    &name,
+                    Some(err.to_string()),
+                    None,
+                    status,
+                )
+                .await
+            }
+        };
     }
 
-    let headers = request.headers().clone();
+    let headers = headers;
     if !content_type.starts_with("multipart/form-data") {
         return render_detail(
             &state,

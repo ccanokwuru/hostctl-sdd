@@ -1,15 +1,17 @@
 //! Apps commands: scan, list, status, deploy, rollback, remove, start, stop, restart, logs
 
+use std::future::Future;
 use std::path::{Path, PathBuf};
 
 use clap::{Args, Subcommand};
 
 use crate::core::context::HostContext;
 use crate::core::errors::{HostctlError, Result};
-use crate::deploy::StaticDeployer;
+use crate::deploy::{ServiceDeployTiming, ServiceDeployer, StaticDeployer};
 use crate::discovery::{validate_conflicts, DiscoveryManager};
 use crate::networking::ports::load_ports;
 use crate::registry::{build_registry, load_registry, registry_path, write_registry};
+use crate::runtime::{RealContainerRuntimeCli, RealSystemdUserCli};
 
 /// Apps management commands
 #[derive(Debug, Subcommand)]
@@ -360,6 +362,64 @@ fn refresh_registry(root: &Path) -> Result<()> {
     write_registry(root, &registry)
 }
 
+fn block_on<F: Future>(future: F) -> Result<F::Output> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| HostctlError::io_error(format!("Failed to start async runtime: {}", e)))?;
+    Ok(runtime.block_on(future))
+}
+
+async fn deploy_service_cli(
+    root: PathBuf,
+    config: crate::core::config::HostConfig,
+    name: String,
+    tag: Option<String>,
+    dry_run: bool,
+) -> Result<crate::deploy::ServiceDeployResult> {
+    let runtime_desc = config.runtime.resolve();
+    let runtime = RealContainerRuntimeCli::new(&runtime_desc);
+    let systemd = RealSystemdUserCli::new();
+    let systemd_dir = crate::database::timer::systemd_user_dir();
+    ServiceDeployer::deploy(
+        &root,
+        &name,
+        tag.as_deref(),
+        &config,
+        &runtime,
+        &systemd,
+        &systemd_dir,
+        dry_run,
+    )
+    .await
+}
+
+async fn rollback_service_cli(
+    root: PathBuf,
+    config: crate::core::config::HostConfig,
+    name: String,
+    target: Option<String>,
+    dry_run: bool,
+) -> Result<crate::deploy::ServiceRollbackResult> {
+    let runtime_desc = config.runtime.resolve();
+    let runtime = RealContainerRuntimeCli::new(&runtime_desc);
+    let systemd = RealSystemdUserCli::new();
+    let systemd_dir = crate::database::timer::systemd_user_dir();
+    let timing = ServiceDeployTiming::default();
+    ServiceDeployer::rollback(
+        &root,
+        &name,
+        target.as_deref(),
+        &config,
+        &runtime,
+        &systemd,
+        &systemd_dir,
+        dry_run,
+        &timing,
+    )
+    .await
+}
+
 /// Deploy app
 fn deploy_cmd(args: DeployArgs, global: crate::cli::GlobalFlags) -> Result<()> {
     let ctx = HostContext::new(global.root.as_deref(), global.lock_timeout)?;
@@ -373,19 +433,76 @@ fn deploy_cmd(args: DeployArgs, global: crate::cli::GlobalFlags) -> Result<()> {
                 args.name
             )));
         }
-        if service_manifest.is_file() {
-            return Err(HostctlError::Unsupported(
-                "Service image deploy is not yet implemented (Phase 2)".to_string(),
-            ));
+        if !service_manifest.is_file() {
+            return Err(HostctlError::not_found(format!(
+                "App '{}' not found under @statics or @web-services",
+                args.name
+            )));
         }
-        return Err(HostctlError::not_found(format!(
-            "App '{}' not found under @statics or @web-services",
-            args.name
-        )));
+
+        // SPEC-03.R5 / SPEC-10 channel B: service image deploy with health
+        // verification and automatic rollback.
+        let root = ctx.root.clone();
+        let config = ctx.config.clone();
+        let name = args.name.clone();
+        let tag = args.tag.clone();
+        let deploy = block_on(deploy_service_cli(
+            root,
+            config,
+            name,
+            tag,
+            global.dry_run,
+        ))
+        .and_then(|r| r);
+        let result = match deploy {
+            Ok(result) => {
+                let _ = crate::security::audit::audit(
+                    &ctx.root,
+                    "cli",
+                    "deploy",
+                    &args.name,
+                    if result.dry_run { "dry_run" } else { "ok" },
+                );
+                result
+            }
+            Err(err) => {
+                let _ = crate::security::audit::audit(
+                    &ctx.root,
+                    "cli",
+                    "deploy",
+                    &args.name,
+                    "failure",
+                );
+                return Err(err);
+            }
+        };
+
+        if !result.dry_run {
+            refresh_registry(&ctx.root)?;
+        }
+
+        if global.json {
+            println!("{}", serde_json::to_string_pretty(&result)?);
+        } else if result.dry_run {
+            println!(
+                "DRY RUN: would deploy service '{}' image '{}' (previous: {})",
+                result.app,
+                result.image,
+                result.previous.as_deref().unwrap_or("none")
+            );
+        } else {
+            println!(
+                "Deployed service '{}' image '{}' (previous: {})",
+                result.app,
+                result.image,
+                result.previous.as_deref().unwrap_or("none")
+            );
+        }
+        return Ok(());
     };
 
     if args.force {
-        // Static deploys have no health gate; --force is accepted for service parity.
+        // Static deploys have no health gate; --force is accepted for parity.
     }
 
     let result = StaticDeployer::deploy(
@@ -428,6 +545,66 @@ fn deploy_cmd(args: DeployArgs, global: crate::cli::GlobalFlags) -> Result<()> {
 /// Rollback app
 fn rollback_cmd(args: RollbackArgs, global: crate::cli::GlobalFlags) -> Result<()> {
     let ctx = HostContext::new(global.root.as_deref(), global.lock_timeout)?;
+
+    let static_manifest = ctx.static_app_dir(&args.name).join("app.json");
+    let service_manifest = ctx.web_service_dir(&args.name).join("app.json");
+    if service_manifest.is_file() && !static_manifest.is_file() {
+        let root = ctx.root.clone();
+        let config = ctx.config.clone();
+        let name = args.name.clone();
+        let target = args.target.clone();
+        let result = block_on(rollback_service_cli(
+            root,
+            config,
+            name,
+            target,
+            global.dry_run,
+        ))
+        .and_then(|r| r);
+        let result = match result {
+            Ok(result) => {
+                let _ = crate::security::audit::audit(
+                    &ctx.root,
+                    "cli",
+                    "rollback",
+                    &args.name,
+                    if result.dry_run { "dry_run" } else { "ok" },
+                );
+                result
+            }
+            Err(err) => {
+                let _ = crate::security::audit::audit(
+                    &ctx.root,
+                    "cli",
+                    "rollback",
+                    &args.name,
+                    "failure",
+                );
+                return Err(err);
+            }
+        };
+        if !result.dry_run {
+            refresh_registry(&ctx.root)?;
+        }
+        if global.json {
+            println!("{}", serde_json::to_string_pretty(&result)?);
+        } else if result.dry_run {
+            println!(
+                "DRY RUN: would roll back service '{}' to '{}' (previous: {})",
+                result.app,
+                result.image,
+                result.previous.as_deref().unwrap_or("none")
+            );
+        } else {
+            println!(
+                "Rolled back service '{}' to '{}' (previous: {})",
+                result.app,
+                result.image,
+                result.previous.as_deref().unwrap_or("none")
+            );
+        }
+        return Ok(());
+    }
 
     let result = StaticDeployer::rollback_with_options(
         &ctx.root,

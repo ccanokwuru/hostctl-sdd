@@ -317,9 +317,13 @@ mod fs_tests {
         let temp = TempDir::new().unwrap();
         let root = temp.path();
 
-        // Valid relative path
+        // Valid relative path (safe_join returns the canonicalized path).
         let joined = safe_join(root, Path::new("subdir/file.txt")).unwrap();
-        assert_eq!(joined, root.join("subdir/file.txt"));
+        let expected = fs::canonicalize(root)
+            .unwrap()
+            .join("subdir")
+            .join("file.txt");
+        assert_eq!(joined, expected);
 
         // Traversal attempt
         assert!(safe_join(root, Path::new("../etc/passwd")).is_err());
@@ -367,6 +371,7 @@ mod fs_tests {
         atomic_symlink(&target, &link).unwrap();
 
         assert!(link.exists());
+        #[cfg(unix)]
         assert_eq!(fs::read_link(&link).unwrap(), target);
         assert_eq!(fs::read(&link).unwrap(), b"target content");
     }
@@ -527,7 +532,8 @@ mod lock_tests {
 
         let manager = LockManager::new(root, DEFAULT_LOCK_TIMEOUT_SECS);
 
-        let _guard = manager.exclusive().unwrap();
+        let guard = manager.exclusive().unwrap();
+        drop(guard);
         let _guard = manager.shared().unwrap(); // After exclusive is dropped
     }
 
@@ -535,17 +541,19 @@ mod lock_tests {
     fn test_concurrent_lock_access() {
         let temp = TempDir::new().unwrap();
         let root = temp.path().to_path_buf();
+        let (tx, rx) = std::sync::mpsc::channel();
 
-        // Spawn a thread that holds an exclusive lock for a bit
+        // Spawn a thread that holds an exclusive lock longer than the caller's
+        // 1s timeout, and signal once the lock is actually held.
         let root_clone = root.clone();
         let handle = thread::spawn(move || {
             let _guard = acquire_exclusive_lock(&root_clone, 10).unwrap();
-            thread::sleep(Duration::from_millis(100));
+            tx.send(()).unwrap();
+            thread::sleep(Duration::from_millis(1200));
             // Lock released on drop
         });
 
-        // Give the thread time to acquire the lock
-        thread::sleep(Duration::from_millis(10));
+        rx.recv().unwrap();
 
         // Try to acquire - should fail with timeout
         let result = acquire_exclusive_lock(&root, 1);

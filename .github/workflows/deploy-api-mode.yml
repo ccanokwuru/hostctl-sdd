@@ -1,0 +1,86 @@
+name: Deploy (API Mode)
+
+# Reference Turborepo workflow for SPEC-10 Channel A.
+# All pnpm/turbo builds run in GitHub Actions; the VPS only receives the
+# static bundle or pulls the API image via `hostctl`'s HTTPS Deploy API.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  DEPLOY_TOKEN: ${{ secrets.HOSTCTL_DEPLOY_TOKEN }}
+  PANEL_URL: ${{ secrets.HOSTCTL_PANEL_URL }}
+  IMAGE: ghcr.io/${{ github.repository }}-api
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Check, test and build
+        run: pnpm turbo run check test build --filter=@project/app --filter=@project/marketing --filter=@project/server
+
+      - name: Pack static bundles
+        run: |
+          tar -czf "app-${GITHUB_SHA}.tar.gz" -C apps/app/dist .
+          tar -czf "marketing-${GITHUB_SHA}.tar.gz" -C apps/marketing/dist .
+
+      - name: Login to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push API image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile.api
+          push: true
+          tags: |
+            ${{ env.IMAGE }}:${{ github.sha }}
+            ${{ env.IMAGE }}:production
+
+      - name: Deploy static app
+        run: |
+          curl -fsS -X POST \
+            -H "Authorization: Bearer ${DEPLOY_TOKEN}" \
+            -F "bundle=@app-${GITHUB_SHA}.tar.gz" \
+            -F "release=${GITHUB_SHA}" \
+            "${PANEL_URL}/api/v1/deploy/app"
+
+      - name: Deploy static marketing
+        run: |
+          curl -fsS -X POST \
+            -H "Authorization: Bearer ${DEPLOY_TOKEN}" \
+            -F "bundle=@marketing-${GITHUB_SHA}.tar.gz" \
+            -F "release=${GITHUB_SHA}" \
+            "${PANEL_URL}/api/v1/deploy/marketing"
+
+      - name: Deploy API service
+        run: |
+          curl -fsS -X POST \
+            -H "Authorization: Bearer ${DEPLOY_TOKEN}" \
+            -H "Content-Type: application/json" \
+            -d "{\"tag\":\"${GITHUB_SHA}\"}" \
+            "${PANEL_URL}/api/v1/deploy/api"

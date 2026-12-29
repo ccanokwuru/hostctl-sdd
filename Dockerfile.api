@@ -1,0 +1,27 @@
+# syntax=docker/dockerfile:1
+# Reference multi-stage Dockerfile for the Turborepo API service (apps/server).
+# Implements SPEC-10.R2: workspace dependencies are packaged in CI with
+# `pnpm deploy --prod`, Node heap is capped for a 1 GB VPS, and the server binds
+# 0.0.0.0 so hostctl/Caddy can reach it over the managed OCI network.
+FROM node:22-alpine AS builder
+RUN corepack enable
+WORKDIR /repo
+
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml turbo.json ./
+COPY apps ./apps
+COPY packages ./packages
+
+RUN pnpm install --frozen-lockfile
+RUN pnpm turbo run build --filter=@project/server
+RUN pnpm deploy --filter=@project/server --prod /prod/server
+
+FROM node:22-alpine AS runtime
+ENV NODE_ENV=production \
+    NODE_OPTIONS="--max-old-space-size=160" \
+    HOST=0.0.0.0 \
+    PORT=3000
+WORKDIR /prod/server
+COPY --from=builder --chown=node:node /prod/server ./
+USER node
+EXPOSE 3000
+CMD ["node", "dist/index.js"]

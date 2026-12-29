@@ -7,6 +7,11 @@ use axum::Json;
 use serde_json::json;
 
 use crate::core::errors::HostctlError;
+use crate::core::lock::{acquire_lock, LockType};
+use crate::deploy::{validate_image_tag, ServiceDeployer};
+use crate::runtime::{
+    ContainerRuntimeCli, RealContainerRuntimeCli, RealSystemdUserCli, SystemdUserCli,
+};
 use crate::security::session::{extract_session_cookie, verify_session, Session};
 use crate::security::tokens::verify_token;
 use crate::security::validate_csrf;
@@ -224,11 +229,7 @@ pub async fn deploy(
         );
     }
     if service_path.is_file() && !static_path.is_file() {
-        audit_actor(state.root(), &actor, "deploy", &name, "unsupported");
-        return json_error(
-            StatusCode::NOT_IMPLEMENTED,
-            "Service image deployment is not available through the API yet",
-        );
+        return deploy_service_json(state, actor, session, name, headers, request).await;
     }
 
     let content_type = headers
@@ -278,6 +279,155 @@ pub async fn deploy(
         Ok(result) => {
             audit_actor(state.root(), &actor, "deploy", &name, "ok");
             Json(result).into_response()
+        }
+        Err(err) => {
+            audit_actor(state.root(), &actor, "deploy", &name, "failure");
+            let status = error_status(&err);
+            let detail = html_escape(&err.to_string());
+            (
+                status,
+                Json(json!({
+                    "error": err.to_string(),
+                    "detail": detail,
+                })),
+            )
+                .into_response()
+        }
+    }
+}
+
+/// `POST /api/v1/deploy/:service` JSON body `{"tag": "<sha>"}` (SPEC-10).
+async fn deploy_service_json(
+    state: AppState,
+    actor: String,
+    session: Option<Session>,
+    name: String,
+    headers: HeaderMap,
+    request: axum::extract::Request,
+) -> Response {
+    let content_type = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if !content_type.starts_with("application/json") {
+        audit_actor(state.root(), &actor, "deploy", &name, "failure");
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            "Service deploy requires Content-Type: application/json with {\"tag\": \"<sha>\"}",
+        );
+    }
+
+    if let Some(session) = session.as_ref() {
+        let header_token = headers.get("x-csrf-token").and_then(|v| v.to_str().ok());
+        let valid = header_token
+            .map(|t| validate_csrf(&session.csrf, Some(t)))
+            .unwrap_or(false);
+        if !valid {
+            audit_actor(state.root(), &actor, "deploy", &name, "csrf_rejected");
+            return json_error(StatusCode::FORBIDDEN, "csrf validation failed");
+        }
+    }
+
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct ServiceDeployBody {
+        tag: String,
+    }
+
+    let body = match axum::body::to_bytes(request.into_body(), 64 * 1024).await {
+        Ok(bytes) => bytes,
+        Err(_) => {
+            audit_actor(state.root(), &actor, "deploy", &name, "failure");
+            return json_error(StatusCode::BAD_REQUEST, "invalid or oversized JSON body");
+        }
+    };
+    let parsed: ServiceDeployBody = match serde_json::from_slice(&body) {
+        Ok(parsed) => parsed,
+        Err(_) => {
+            audit_actor(state.root(), &actor, "deploy", &name, "failure");
+            return json_error(
+                StatusCode::BAD_REQUEST,
+                "Service deploy body must be JSON {\"tag\": \"<sha>\"}",
+            );
+        }
+    };
+    if let Err(err) = validate_image_tag(&parsed.tag) {
+        audit_actor(state.root(), &actor, "deploy", &name, "failure");
+        return json_error(error_status(&err), &err.to_string());
+    }
+
+    let _activity = state.begin_mutation();
+    let lock = match acquire_lock(state.root(), LockType::Exclusive, 0) {
+        Ok(lock) => lock,
+        Err(err) => {
+            audit_actor(state.root(), &actor, "deploy", &name, "failure");
+            let detail = html_escape(&err.to_string());
+            return (
+                error_status(&err),
+                Json(json!({ "error": err.to_string(), "detail": detail })),
+            )
+                .into_response();
+        }
+    };
+    let config = match state.load_config() {
+        Ok(config) => config,
+        Err(err) => {
+            audit_actor(state.root(), &actor, "deploy", &name, "failure");
+            let status = error_status(&err);
+            let detail = html_escape(&err.to_string());
+            return (
+                status,
+                Json(json!({ "error": err.to_string(), "detail": detail })),
+            )
+                .into_response();
+        }
+    };
+    let root = state.root().to_path_buf();
+    let systemd_user_dir = state
+        .inner
+        .systemd_user_dir_override
+        .clone()
+        .unwrap_or_else(crate::database::timer::systemd_user_dir);
+
+    let runtime_desc = config.runtime.resolve();
+    let real_runtime;
+    let runtime: &dyn ContainerRuntimeCli = match state.inner.service_runtime_override.as_deref() {
+        Some(runtime) => runtime,
+        None => {
+            real_runtime = RealContainerRuntimeCli::new(&runtime_desc);
+            &real_runtime
+        }
+    };
+    let real_systemd;
+    let systemd: &dyn SystemdUserCli = match state.inner.service_systemd_override.as_deref() {
+        Some(systemd) => systemd,
+        None => {
+            real_systemd = RealSystemdUserCli::new();
+            &real_systemd
+        }
+    };
+
+    let result = ServiceDeployer::deploy(
+        &root,
+        &name,
+        Some(&parsed.tag),
+        &config,
+        runtime,
+        systemd,
+        &systemd_user_dir,
+        false,
+    )
+    .await;
+    drop(lock);
+
+    match result {
+        Ok(summary) => {
+            audit_actor(state.root(), &actor, "deploy", &name, "ok");
+            if let Err(err) = sync_root(state.root(), false).await {
+                tracing::warn!("post-deploy sync failed: {}", err);
+            }
+            Json(summary).into_response()
         }
         Err(err) => {
             audit_actor(state.root(), &actor, "deploy", &name, "failure");

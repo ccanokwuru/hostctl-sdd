@@ -40,4 +40,6 @@ bin/hostctl
 
 # Local config overrides
 local.env
+.env
 .env.local
+!.env.example
