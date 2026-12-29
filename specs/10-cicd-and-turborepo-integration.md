@@ -23,7 +23,7 @@ Consistent with the reference Turborepo architecture (`apps/app` SPA, `apps/mark
 2. **Web Services (`@web-services/api`)**:
    - CI builds `Dockerfile.api`, pushes `ghcr.io/<owner>/project-api:<git_sha>` (and optionally `:production`).
    - CI triggers `curl -fsS -X POST -H "Authorization: Bearer $DEPLOY_TOKEN" -H "Content-Type: application/json" -d '{"tag":"'"$SHA"'"}' https://panel.example.com/api/v1/deploy/api`.
-   - `hostctl` updates image tag in manifest/Quadlet, pulls, restarts via `systemctl --user`, health-checks, and auto-rolls back if unhealthy.
+   - `hostctl` updates image tag in manifest/systemd unit, pulls, restarts via `systemctl --user`, health-checks, and auto-rolls back if unhealthy.
 
 ### Channel B: SSH + `hostctl` CLI (Zero Public Control Plane Required)
 1. **Static Apps**: `scp app-$SHA.tar.gz deploy@vps:/tmp/` + `ssh deploy@vps "hostctl deploy app --from /tmp/app-$SHA.tar.gz --release $SHA && rm -f /tmp/app-$SHA.tar.gz"`.

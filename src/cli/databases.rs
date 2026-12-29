@@ -171,7 +171,7 @@ fn context_for(global: &crate::cli::GlobalFlags) -> Result<HostContext> {
 
 fn install_cmd(args: InstallArgs, global: crate::cli::GlobalFlags) -> Result<()> {
     let ctx = context_for(&global)?;
-    let runtime = RealDatabaseRuntime::new();
+    let runtime = RealDatabaseRuntime::new(ctx.runtime());
     let options = InstallOptions {
         force: args.force,
         dry_run: global.dry_run,
@@ -217,7 +217,7 @@ fn install_cmd(args: InstallArgs, global: crate::cli::GlobalFlags) -> Result<()>
 
 fn create_cmd(args: CreateArgs, global: crate::cli::GlobalFlags) -> Result<()> {
     let ctx = context_for(&global)?;
-    let runtime = RealDatabaseRuntime::new();
+    let runtime = RealDatabaseRuntime::new(ctx.runtime());
     let result = create_app_database(
         &ctx.root,
         &args.app,
@@ -331,7 +331,7 @@ fn connection_cmd(args: ConnectionArgs, global: crate::cli::GlobalFlags) -> Resu
 
 fn backup_cmd(args: BackupArgs, global: crate::cli::GlobalFlags) -> Result<()> {
     let ctx = context_for(&global)?;
-    let runtime = RealDatabaseRuntime::new();
+    let runtime = RealDatabaseRuntime::new(ctx.runtime());
     let engine = args.engine.to_engine();
     let manifest = load_engine_manifest(&ctx.root, engine)?;
     let result = backup_engine(
@@ -376,7 +376,7 @@ fn restore_cmd(args: RestoreArgs, global: crate::cli::GlobalFlags) -> Result<()>
     )?;
 
     let ctx = context_for(&global)?;
-    let runtime = RealDatabaseRuntime::new();
+    let runtime = RealDatabaseRuntime::new(ctx.runtime());
     let manifest = load_engine_manifest(&ctx.root, engine)?;
     let result = restore_engine(
         &ctx.root,
@@ -415,7 +415,7 @@ fn drop_cmd(args: DropArgs, global: crate::cli::GlobalFlags) -> Result<()> {
     )?;
 
     let ctx = context_for(&global)?;
-    let runtime = RealDatabaseRuntime::new();
+    let runtime = RealDatabaseRuntime::new(ctx.runtime());
     let result = drop_app_database(
         &ctx.root,
         &args.app,

@@ -1,0 +1,18 @@
+# Managed by hostctl - DO NOT EDIT
+# hostctl-sha256: d989c4a04459e7a23ef56d2a35213257b5dd1bc8686010bb2c4d2c6392fc7b77
+
+[Unit]
+Description=hostctl database engine mariadb
+Wants=hostctl-net-database.service
+After=hostctl-net-database.service
+
+[Service]
+ExecStartPre=podman pull docker.io/library/mariadb:11.4
+ExecStart=podman run --name hostctl-db-mariadb --network hostctl-net-database --network-alias mariadb --env-file /opt/host/@infrastructure/databases/mariadb/deployment.env -v /opt/host/@data/mariadb:/var/lib/mysql:Z --memory 256m --cpus 0.4 docker.io/library/mariadb:11.4 mariadbd --innodb-buffer-pool-size=96M --max-connections=20 --table-open-cache=64 --performance-schema=OFF --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci
+ExecStop=-podman stop --time 30 hostctl-db-mariadb
+ExecStopPost=-podman rm -f hostctl-db-mariadb
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target

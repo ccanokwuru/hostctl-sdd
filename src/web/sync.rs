@@ -47,9 +47,10 @@ pub async fn sync_root(root: &Path, try_caddy: bool) -> Result<SyncSummary> {
     };
 
     if try_caddy {
-        // Validate host config still parses before applying.
-        let _ = load_host_config(root)?;
-        let caddy = RealCaddyCli::new();
+        // Load the host config (also determines the configured OCI runtime).
+        let host = load_host_config(root)?;
+        let runtime = host.runtime.resolve();
+        let caddy = RealCaddyCli::new(&runtime);
         match apply_routes(root, &compiled, &caddy).await {
             Ok(()) => summary.caddy_reloaded = true,
             Err(err) => {
@@ -65,7 +66,9 @@ pub async fn sync_root(root: &Path, try_caddy: bool) -> Result<SyncSummary> {
 /// Caddy errors to the caller.
 pub async fn reload_routes(root: &Path) -> Result<()> {
     let compiled = compile_routes_from_root(root)?;
-    let caddy = RealCaddyCli::new();
+    let host = load_host_config(root)?;
+    let runtime = host.runtime.resolve();
+    let caddy = RealCaddyCli::new(&runtime);
     apply_routes(root, &compiled, &caddy).await?;
     Ok(())
 }

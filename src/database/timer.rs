@@ -7,7 +7,7 @@ use crate::core::errors::{HostctlError, Result};
 use crate::core::fs::{ensure_dir_default, write_atomic};
 use crate::manifest::DatabaseEngineManifest;
 
-use super::quadlet::{build_managed_unit, service_name};
+use super::units::{build_managed_unit, service_name};
 
 /// Timer unit name for an engine (`hostctl-db-backup-<engine>.timer`).
 pub fn timer_unit_name(engine: &str) -> String {
@@ -133,27 +133,6 @@ pub fn systemd_user_dir() -> PathBuf {
     home_dir().join(".config").join("systemd").join("user")
 }
 
-/// Resolve the rootless Podman Quadlet directory
-/// (`~/.config/containers/systemd`).
-pub fn quadlet_user_dir() -> PathBuf {
-    if let Ok(dir) = std::env::var("HOSTCTL_QUADLET_DIR") {
-        if !dir.is_empty() {
-            return PathBuf::from(dir);
-        }
-    }
-    if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
-        if !xdg.is_empty() {
-            return PathBuf::from(xdg)
-                .join("containers")
-                .join("systemd");
-        }
-    }
-    home_dir()
-        .join(".config")
-        .join("containers")
-        .join("systemd")
-}
-
 fn home_dir() -> PathBuf {
     std::env::var("HOME")
         .or_else(|_| std::env::var("USERPROFILE"))
@@ -171,7 +150,7 @@ pub struct TimerInstallResult {
     pub unit: String,
 }
 
-/// Render + stage timer units under `@quadlet/timers/` and install them into
+/// Render + stage timer units under `@units/timers/` and install them into
 /// the user systemd directory. Does not call systemctl (caller does).
 pub fn write_backup_units(
     root: &Path,
@@ -212,7 +191,7 @@ pub fn write_backup_units_to(
         });
     }
 
-    let staging_dir = root.join("@quadlet/timers");
+    let staging_dir = root.join("@units/timers");
     ensure_dir_default(&staging_dir)?;
     let staging_timer = staging_dir.join(&timer_name);
     let staging_service = staging_dir.join(&service_name);
@@ -240,7 +219,7 @@ pub fn write_backup_units_to(
 pub fn remove_backup_units(root: &Path, engine: &str) -> Result<()> {
     let names = [timer_unit_name(engine), backup_service_unit_name(engine)];
     for name in &names {
-        let staged = root.join("@quadlet/timers").join(name);
+        let staged = root.join("@units/timers").join(name);
         if staged.exists() {
             let _ = fs::remove_file(&staged);
         }
@@ -295,7 +274,7 @@ mod tests {
         let manifest = postgres::default_manifest();
         let result = write_backup_units_to(&root, &manifest, "hostctl", &user_dir, false).unwrap();
         assert!(root
-            .join("@quadlet/timers/hostctl-db-backup-postgres.timer")
+            .join("@units/timers/hostctl-db-backup-postgres.timer")
             .is_file());
         assert!(user_dir.join("hostctl-db-backup-postgres.timer").is_file());
         assert!(user_dir.join("hostctl-db-backup-postgres.service").is_file());

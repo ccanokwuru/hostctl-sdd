@@ -7,6 +7,7 @@ use std::sync::Mutex;
 use async_trait::async_trait;
 
 use crate::core::errors::{HostctlError, Result};
+use crate::runtime::{runtime_env_vars, Runtime};
 
 /// Default Caddy container name (SPEC-04).
 pub const CADDY_CONTAINER_NAME: &str = "hostctl-caddy";
@@ -26,39 +27,55 @@ pub trait CaddyCli: Send + Sync {
     async fn reload(&self) -> Result<()>;
 }
 
-/// Real adapter invoking `podman exec hostctl-caddy caddy ...`.
+/// Real adapter invoking `<runtime> exec hostctl-caddy caddy ...`.
 #[derive(Debug, Clone)]
 pub struct RealCaddyCli {
     container: String,
     caddyfile_path: String,
+    runtime: Runtime,
 }
 
 impl RealCaddyCli {
-    pub fn new() -> Self {
+    pub fn new(runtime: &Runtime) -> Self {
         Self {
             container: CADDY_CONTAINER_NAME.to_string(),
             caddyfile_path: CONTAINER_CADDYFILE_PATH.to_string(),
+            runtime: runtime.clone(),
         }
     }
 
-    pub fn with_container(container: impl Into<String>) -> Self {
+    pub fn podman() -> Self {
+        Self::new(&Runtime::podman())
+    }
+
+    pub fn with_container(container: impl Into<String>, runtime: &Runtime) -> Self {
         Self {
             container: container.into(),
             caddyfile_path: CONTAINER_CADDYFILE_PATH.to_string(),
+            runtime: runtime.clone(),
         }
+    }
+
+    fn command(&self) -> tokio::process::Command {
+        let mut cmd = tokio::process::Command::new(self.runtime.binary());
+        for (key, value) in runtime_env_vars(&self.runtime) {
+            cmd.env(key, value);
+        }
+        cmd
     }
 }
 
 impl Default for RealCaddyCli {
     fn default() -> Self {
-        Self::new()
+        Self::podman()
     }
 }
 
 #[async_trait]
 impl CaddyCli for RealCaddyCli {
     async fn validate(&self, config_path: &str) -> Result<()> {
-        let output = tokio::process::Command::new("podman")
+        let output = self
+            .command()
             .args([
                 "exec",
                 &self.container,
@@ -73,7 +90,8 @@ impl CaddyCli for RealCaddyCli {
             .await
             .map_err(|e| {
                 HostctlError::caddy_reload_failed(format!(
-                    "Failed to run podman exec for caddy validate: {}",
+                    "Failed to run {} exec for caddy validate: {}",
+                    self.runtime.binary(),
                     e
                 ))
             })?;
@@ -90,7 +108,8 @@ impl CaddyCli for RealCaddyCli {
     }
 
     async fn reload(&self) -> Result<()> {
-        let output = tokio::process::Command::new("podman")
+        let output = self
+            .command()
             .args([
                 "exec",
                 &self.container,
@@ -103,7 +122,8 @@ impl CaddyCli for RealCaddyCli {
             .await
             .map_err(|e| {
                 HostctlError::caddy_reload_failed(format!(
-                    "Failed to run podman exec for caddy reload: {}",
+                    "Failed to run {} exec for caddy reload: {}",
+                    self.runtime.binary(),
                     e
                 ))
             })?;

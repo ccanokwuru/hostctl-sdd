@@ -8,7 +8,9 @@ use crate::manifest::{
     ResourceLimits, StorageConfig, StorageDriver, MANIFEST_SCHEMA_VERSION,
 };
 
-use super::quadlet::render_engine_container;
+use crate::runtime::Runtime;
+
+use super::units::render_engine_service_unit;
 
 pub const ENGINE_NAME: &str = "mariadb";
 pub const DEFAULT_VERSION: &str = "11.4";
@@ -76,11 +78,16 @@ fn innodb_size(shared_buffers: &str) -> String {
     }
 }
 
-/// Render the MariaDB Quadlet `.container` unit.
-pub fn render_quadlet(manifest: &DatabaseEngineManifest, root: &Path) -> Result<String> {
+/// Render the MariaDB native systemd `.service` unit using the configured
+/// OCI runtime backend.
+pub fn render_service_unit(
+    manifest: &DatabaseEngineManifest,
+    root: &Path,
+    runtime: &Runtime,
+) -> Result<String> {
     if manifest.engine != DatabaseEngine::MariaDB {
         return Err(HostctlError::validation(
-            "mariadb::render_quadlet requires a mariadb manifest".to_string(),
+            "mariadb::render_service_unit requires a mariadb manifest".to_string(),
         ));
     }
     let shared_buffers = manifest
@@ -94,7 +101,12 @@ pub fn render_quadlet(manifest: &DatabaseEngineManifest, root: &Path) -> Result<
     let exec = format!(
         "mariadbd --innodb-buffer-pool-size={buffer_pool} --max-connections={max_connections} --table-open-cache=64 --performance-schema=OFF --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci"
     );
-    render_engine_container(manifest, root, &exec)
+    render_engine_service_unit(manifest, root, &exec, runtime)
+}
+
+/// Backwards-compatible Podman-rendered alias.
+pub fn render_quadlet(manifest: &DatabaseEngineManifest, root: &Path) -> Result<String> {
+    render_service_unit(manifest, root, &Runtime::podman())
 }
 
 /// SQL to create/update an app-scoped MariaDB user (privileges only on `<db>.*`).
@@ -187,19 +199,28 @@ mod tests {
     }
 
     #[test]
-    fn render_quadlet_has_no_host_port_and_includes_tuning() {
+    fn render_service_unit_has_no_host_port_and_includes_tuning() {
         let manifest = default_manifest();
         let root = Path::new("/opt/host");
-        let unit = render_quadlet(&manifest, root).unwrap();
-        assert!(unit.contains("ContainerName=hostctl-db-mariadb"));
-        assert!(unit.contains("Image=docker.io/library/mariadb:11.4"));
-        assert!(unit.contains("Network=hostctl-net-database.network"));
-        assert!(unit.contains("Volume=/opt/host/@data/mariadb:/var/lib/mysql:Z"));
+        let unit = render_service_unit(&manifest, root, &Runtime::podman()).unwrap();
+        assert!(unit.contains("ExecStart=podman run --name hostctl-db-mariadb"));
+        assert!(unit.contains("--network hostctl-net-database"));
+        assert!(unit.contains("docker.io/library/mariadb:11.4"));
+        assert!(unit.contains("-v /opt/host/@data/mariadb:/var/lib/mysql:Z"));
         assert!(unit.contains("--innodb-buffer-pool-size=96M"));
         assert!(unit.contains("--max-connections=20"));
-        assert!(unit.contains("Memory=256m"));
+        assert!(unit.contains("--memory 256m"));
         assert!(!unit.contains("PublishPort"));
         assert!(!unit.contains("-p 3306"));
+    }
+
+    #[test]
+    fn render_service_unit_docker_has_no_podman_references() {
+        let manifest = default_manifest();
+        let unit = render_service_unit(&manifest, Path::new("/opt/host"), &Runtime::docker()).unwrap();
+        assert!(unit.contains("Environment=DOCKER_HOST=unix://%t/docker.sock"));
+        assert!(unit.contains("ExecStart=docker run --name hostctl-db-mariadb"));
+        assert!(!unit.contains("podman"));
     }
 
     #[test]

@@ -154,7 +154,7 @@ pub async fn engine_install_post(
     let result: Result<String> = (|| {
         let engine = parse_engine(&engine_name)?;
         let config = state.load_config()?;
-        let runtime = RealDatabaseRuntime::new();
+        let runtime = RealDatabaseRuntime::new(config.runtime.resolve());
         let options = InstallOptions {
             force: false,
             dry_run: false,
@@ -215,26 +215,14 @@ pub async fn engine_action_post(
     // Use an explicit argument array, never shell interpolation (CONST-10).
     let unit = format!("hostctl-db-{}.service", engine.as_str());
     let action_owned = action.to_string();
-    let output = tokio::task::spawn_blocking(move || {
-        std::process::Command::new("systemctl")
-            .args(["--user", &action_owned, &unit])
-            .output()
+    let outcome = tokio::task::spawn_blocking(move || {
+        crate::runtime::systemctl_user_action(&action_owned, &unit)
     })
     .await;
     drop(lock);
-    let result: Result<String> = match output {
-        Ok(Ok(out)) if out.status.success() => {
-            Ok(format!("Database {} {} requested", engine.as_str(), action))
-        }
-        Ok(Ok(out)) => Err(HostctlError::io_error(format!(
-            "systemctl {} failed: {}",
-            action,
-            String::from_utf8_lossy(&out.stderr).trim()
-        ))),
-        Ok(Err(err)) => Err(HostctlError::io_error(format!(
-            "Failed to invoke systemctl: {}",
-            err
-        ))),
+    let result: Result<String> = match outcome {
+        Ok(Ok(())) => Ok(format!("Database {} {} requested", engine.as_str(), action)),
+        Ok(Err(err)) => Err(err),
         Err(err) => Err(HostctlError::io_error(format!(
             "Task join error: {}",
             err
@@ -272,7 +260,7 @@ pub async fn engine_backup_post(
         let engine = parse_engine(&engine_name)?;
         let config = state.load_config()?;
         let manifest = load_engine_manifest(state.root(), engine)?;
-        let runtime = RealDatabaseRuntime::new();
+        let runtime = RealDatabaseRuntime::new(config.runtime.resolve());
         let res = backup_engine(state.root(), &config, &manifest, &runtime, false)?;
         Ok(format!("Backup created: {}", res.file))
     })();
@@ -301,7 +289,8 @@ pub async fn database_create_post(
     let app = form.get("app").map(|s| s.trim().to_string()).unwrap_or_default();
     let result: Result<String> = (|| {
         let engine = parse_engine(form.get("engine").map(|s| s.as_str()).unwrap_or(""))?;
-        let runtime = RealDatabaseRuntime::new();
+        let config = state.load_config()?;
+        let runtime = RealDatabaseRuntime::new(config.runtime.resolve());
         let options = ProvisionOptions {
             db_name: None,
             write_env: form_bool(&form, "write_env"),
@@ -341,7 +330,8 @@ pub async fn database_drop_post(
         let confirm = form.get("confirm").map(|s| s.as_str());
         // CONST-13: destructive confirmation must match the app name.
         validate_confirmation(true, confirm, &app, &format!("db drop {}", app))?;
-        let runtime = RealDatabaseRuntime::new();
+        let config = state.load_config()?;
+        let runtime = RealDatabaseRuntime::new(config.runtime.resolve());
         let res = drop_app_database(state.root(), &app, engine, true, confirm, &runtime, false)?;
         Ok(format!(
             "Dropped database '{}' for app '{}'",
@@ -405,7 +395,7 @@ pub async fn database_restore_post(
         }
         let config = state.load_config()?;
         let manifest = load_engine_manifest(state.root(), engine)?;
-        let runtime = RealDatabaseRuntime::new();
+        let runtime = RealDatabaseRuntime::new(config.runtime.resolve());
         let res = restore_engine(state.root(), &config, &manifest, &runtime, &canonical, false)?;
         Ok(format!(
             "Restored {} from {}",

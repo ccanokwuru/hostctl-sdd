@@ -12,15 +12,15 @@ This document defines the four verification tiers required across Phases 0–6.
   - Path traversal, Tar/Zip Slip, and Caddy header-injection rejection.
   - Port allocator determinism (`31000..=31999`) & release retention pruning.
   - Argon2id verification, session HMAC, CSRF checks, rate limiter, and constant-time token matching.
-  - Mocked `PodmanCli`, `SystemdUserCli`, and `CaddyCli` behavior for reconciliation diffing and auto-rollback.
+  - Mocked `ContainerRuntimeCli` (Podman/Docker adapters), `SystemdUserCli`, and `CaddyCli` behavior for reconciliation diffing and auto-rollback.
 
 ## 2. Tier 2 — Golden-File Snapshot Tests (`cargo test --test snapshots`)
 - Asserts byte-for-byte deterministic generation of:
-  - `hostctl-net-*.network`, `hostctl-caddy.container`, `hostctl-svc-*.container`, `hostctl-db-*.container`.
+  - Native systemd units `hostctl-net-*.service`, `hostctl-caddy.service`, `hostctl-svc-*.service`, `hostctl-db-*.service` for both Podman and Docker runtimes.
   - `@config/Caddyfile` and `@config/generated/routes.caddy` across all routing combinations.
 
-## 3. Tier 3 — Rootless Podman & Caddy Integration Tests (Linux CI)
-- Runs in Ubuntu 24.04 CI with rootless Podman + `systemd --user` + `caddy:2-alpine`:
+## 3. Tier 3 — Rootless OCI Runtime & Caddy Integration Tests (Linux CI)
+- Runs in Ubuntu 24.04 CI with rootless Podman (default) and rootless Docker matrix jobs + `systemd --user` + `caddy:2-alpine`:
   - `caddy validate` executes against real generated `routes.caddy`.
   - Real `hostctl-ui.socket` socket-activation wakeup and idle-timeout exit verified via `ss`/`ps`.
   - Real `postgres:17-alpine` container provisioning, isolated role query check, and `pg_dump` backup/restore.

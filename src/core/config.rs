@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::core::errors::{HostctlError, Result};
 use crate::core::fs::{read_file_string, write_atomic};
+use crate::runtime::RuntimeConfig;
 
 pub use crate::manifest::*;
 
@@ -61,6 +62,10 @@ pub struct HostConfig {
     /// Caddy memory limit (e.g. "64m").
     #[serde(default = "default_caddy_memory_limit")]
     pub caddy_memory_limit: String,
+
+    /// OCI container runtime backend selection (Podman default, Docker optional).
+    #[serde(default)]
+    pub runtime: RuntimeConfig,
 
     /// Number of releases to keep per app.
     #[serde(default = "default_release_retention")]
@@ -199,6 +204,7 @@ impl Default for HostConfig {
             acme_staging: false,
             caddy_image: default_caddy_image(),
             caddy_memory_limit: default_caddy_memory_limit(),
+            runtime: RuntimeConfig::default(),
             release_retention: default_release_retention(),
             static_retention: default_static_retention(),
             max_upload_mb: default_max_upload_mb(),
@@ -251,6 +257,23 @@ impl HostConfig {
         }
 
         validate_memory_limit(&self.caddy_memory_limit)?;
+
+        if let Some(binary) = &self.runtime.binary {
+            if binary.trim().is_empty() {
+                return Err(HostctlError::validation(
+                    "runtime.binary must not be empty".to_string(),
+                ));
+            }
+            if !binary
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '/' | '-'))
+            {
+                return Err(HostctlError::validation(format!(
+                    "runtime.binary contains invalid characters: {}",
+                    binary
+                )));
+            }
+        }
         if let Some(backup) = &self.backup {
             if let Some(days) = backup.retention_days {
                 if !(1..=365).contains(&days) {
@@ -411,6 +434,7 @@ pub fn ensure_host_config(root: &Path, email: Option<String>) -> Result<HostConf
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::runtime::RuntimeKind;
     use tempfile::TempDir;
 
     #[test]
@@ -487,6 +511,25 @@ mod tests {
     fn test_host_config_rejects_unknown_fields() {
         let json = r#"{"schemaVersion":1,"acmeEmail":"a@b.co","bogus":true}"#;
         assert!(serde_json::from_str::<HostConfig>(json).is_err());
+    }
+
+    #[test]
+    fn test_runtime_config_defaults_and_validation() {
+        let config = HostConfig::default();
+        assert_eq!(config.runtime.kind, RuntimeKind::Podman);
+        assert_eq!(config.runtime.resolve().binary(), "podman");
+
+        let mut docker_cfg = HostConfig::default();
+        docker_cfg.runtime.kind = RuntimeKind::Docker;
+        assert_eq!(docker_cfg.runtime.resolve().binary(), "docker");
+        assert!(docker_cfg.validate().is_ok());
+
+        docker_cfg.runtime.binary = Some("/usr/local/bin/docker".to_string());
+        assert_eq!(docker_cfg.runtime.resolve().binary(), "/usr/local/bin/docker");
+        assert!(docker_cfg.validate().is_ok());
+
+        docker_cfg.runtime.binary = Some("/usr/bin/podman --rootless".to_string());
+        assert!(docker_cfg.validate().is_err());
     }
 
     #[test]

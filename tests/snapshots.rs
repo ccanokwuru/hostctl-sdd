@@ -1,14 +1,17 @@
 //! Golden-file snapshot tests for deterministic Caddy route generation
-//! (Phase 3 Verification Gate, SPEC-04, ADR-005).
+//! (Phase 3 Verification Gate, SPEC-04, ADR-005) and runtime-agnostic systemd
+//! unit rendering for both Podman and Docker (SPEC-03, ADR-004, ADR-007).
 
 use std::path::Path;
 
 use hostctl::core::config::HostConfig;
-use hostctl::database::quadlet::{render_database_container, render_network_container};
+use hostctl::database::units::{render_database_service_unit, render_network_unit};
 use hostctl::database::timer::{render_backup_service, render_backup_timer};
 use hostctl::database::{mariadb, postgres};
 use hostctl::manifest::{StaticAppManifest, WebServiceManifest};
 use hostctl::routing::RoutingGenerator;
+use hostctl::runtime::Runtime;
+use hostctl::units::renderer::{render_caddy_service_unit, render_service_service_unit};
 
 fn parse_static(value: serde_json::Value) -> StaticAppManifest {
     let manifest: StaticAppManifest = serde_json::from_value(value).unwrap();
@@ -149,29 +152,47 @@ fn empty_manifest_set_produces_empty_routes() {
 }
 
 #[test]
-fn golden_database_quadlets_are_deterministic_and_internal_only() {
+fn golden_database_units_are_deterministic_and_internal_only() {
     let root = Path::new("/opt/host");
-    let pg_unit = render_database_container(&postgres::default_manifest(), root).unwrap();
-    assert_eq!(pg_unit, include_str!("golden/db-postgres.container"));
+    let runtime = Runtime::podman();
+    let pg_unit = render_database_service_unit(&postgres::default_manifest(), root, &runtime).unwrap();
+    assert_eq!(pg_unit, include_str!("golden/db-postgres.service"));
     assert!(!pg_unit.contains("PublishPort"));
+    assert!(!pg_unit.contains(" -p "));
     assert!(!pg_unit.contains("public-web"));
     assert_eq!(
         pg_unit,
-        render_database_container(&postgres::default_manifest(), root).unwrap()
+        render_database_service_unit(&postgres::default_manifest(), root, &runtime).unwrap()
     );
+    assert!(pg_unit.contains("ExecStart=podman run --name hostctl-db-postgres"));
+    assert!(pg_unit.contains("Wants=hostctl-net-database.service"));
 
-    let maria_unit = render_database_container(&mariadb::default_manifest(), root).unwrap();
-    assert_eq!(maria_unit, include_str!("golden/db-mariadb.container"));
+    let maria_unit =
+        render_database_service_unit(&mariadb::default_manifest(), root, &runtime).unwrap();
+    assert_eq!(maria_unit, include_str!("golden/db-mariadb.service"));
     assert!(!maria_unit.contains("PublishPort"));
+    assert!(!maria_unit.contains(" -p "));
     assert!(!maria_unit.contains("public-web"));
-    assert!(maria_unit.contains("Volume=/opt/host/@data/mariadb:/var/lib/mysql:Z"));
+    assert!(maria_unit.contains("-v /opt/host/@data/mariadb:/var/lib/mysql:Z"));
+}
+
+#[test]
+fn golden_database_units_are_runtime_agnostic_for_docker() {
+    let root = Path::new("/opt/host");
+    let runtime = Runtime::docker();
+    let pg_unit = render_database_service_unit(&postgres::default_manifest(), root, &runtime).unwrap();
+    assert!(pg_unit.contains("Environment=DOCKER_HOST=unix://%t/docker.sock"));
+    assert!(pg_unit.contains("ExecStartPre=docker pull docker.io/library/postgres:17-alpine"));
+    assert!(pg_unit.contains("ExecStart=docker run --name hostctl-db-postgres"));
+    assert!(!pg_unit.contains("podman"));
 }
 
 #[test]
 fn golden_database_network_and_backup_timer_units() {
-    let network = render_network_container("database", "bridge", true, &HostConfig::default());
-    assert_eq!(network, include_str!("golden/db-network-database.network"));
-    assert!(network.contains("Internal=true"));
+    let network = render_network_unit("database", "bridge", true, &Runtime::podman());
+    assert_eq!(network, include_str!("golden/db-network-database.service"));
+    assert!(network.contains("--internal"));
+    assert!(network.contains("ExecStart=podman network create --driver bridge --internal hostctl-net-database"));
 
     let manifest = postgres::default_manifest();
     let timer = render_backup_timer(&manifest).unwrap();
@@ -180,6 +201,50 @@ fn golden_database_network_and_backup_timer_units() {
     assert_eq!(
         service,
         include_str!("golden/db-backup-postgres.service")
+    );
+}
+
+#[test]
+fn golden_runtime_units_for_podman_and_docker() {
+    let root = Path::new("/opt/host");
+    let host = HostConfig::default();
+    let svc = parse_service(serde_json::json!({
+        "schemaVersion": 1,
+        "name": "api",
+        "type": "service",
+        "enabled": true,
+        "domains": [],
+        "image": "ghcr.io/example/api:1",
+        "internalPort": 3000,
+        "networks": [{ "name": "public-web", "alias": "api" }]
+    }));
+
+    let podman = Runtime::podman();
+    assert_eq!(
+        render_caddy_service_unit(&host, root, &podman),
+        include_str!("golden/runtime-podman-caddy.service")
+    );
+    assert_eq!(
+        render_service_service_unit(&svc, root, "api", vec![], &podman),
+        include_str!("golden/runtime-podman-service-api.service")
+    );
+
+    let docker = Runtime::docker();
+    assert_eq!(
+        render_caddy_service_unit(&host, root, &docker),
+        include_str!("golden/runtime-docker-caddy.service")
+    );
+    assert_eq!(
+        render_service_service_unit(&svc, root, "api", vec![], &docker),
+        include_str!("golden/runtime-docker-service-api.service")
+    );
+    assert_eq!(
+        render_network_unit("database", "bridge", true, &docker),
+        include_str!("golden/runtime-docker-network-database.service")
+    );
+    assert_eq!(
+        render_database_service_unit(&postgres::default_manifest(), root, &docker).unwrap(),
+        include_str!("golden/runtime-docker-db-postgres.service")
     );
 }
 

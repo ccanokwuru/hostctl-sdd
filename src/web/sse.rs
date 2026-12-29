@@ -17,6 +17,7 @@ use tokio_stream::wrappers::ReceiverStream;
 
 use crate::core::errors::HostctlError;
 use crate::manifest::validate_name;
+use crate::runtime::journalctl_follow_command;
 use crate::security::session::Session;
 use crate::web::handlers::error_page;
 use crate::web::state::AppState;
@@ -41,8 +42,7 @@ pub async fn logs_stream(
 
     let guard = state.begin_sse();
     let unit = format!("hostctl-svc-{}.service", name);
-    let mut child = match tokio::process::Command::new("journalctl")
-        .args(["--user", "-u", &unit, "-f", "-n", "100", "-o", "cat"])
+    let mut child = match journalctl_follow_command(&unit, 100)
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .kill_on_drop(true)
