@@ -10,7 +10,7 @@ use tempfile::TempDir;
 use super::*;
 use crate::core::config::{save_host_config, HostConfig};
 use crate::core::errors::HostctlError;
-use crate::manifest::{DatabaseEngine, NetworkManifest};
+use crate::manifest::NetworkManifest;
 use crate::networking::ports::{save_ports, PortAllocations};
 use crate::registry::{
     build_registry_with_timestamp, load_registry, write_registry, DerivedRegistry,
@@ -214,7 +214,7 @@ fn test_scan_valid_fixture_and_hidden_entries_ignored() {
     // Registry output validates against registry.schema.json.
     let schema: Value = serde_json::from_str(include_str!("../../schemas/registry.schema.json"))
         .unwrap();
-    let validator = jsonschema::JSONSchema::compile(&schema).unwrap();
+    let validator = jsonschema::Validator::new(&schema).unwrap();
     let registry_value = serde_json::to_value(&registry).unwrap();
     assert!(validator.validate(&registry_value).is_ok());
 

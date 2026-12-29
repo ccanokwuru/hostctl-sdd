@@ -1,6 +1,6 @@
 //! Infrastructure management commands (Caddy, databases)
 
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, Subcommand};
 use crate::core::errors::{HostctlError, Result};
 
 /// Infrastructure management commands
@@ -87,7 +87,7 @@ impl InfraCmd {
 }
 
 fn start_cmd(args: StartArgs, global: crate::cli::GlobalFlags) -> Result<()> {
-    let ctx = crate::core::context::HostContext::new(
+    let _ctx = crate::core::context::HostContext::new(
         global.root.as_deref(),
         global.lock_timeout,
     )?;
@@ -103,7 +103,7 @@ fn start_cmd(args: StartArgs, global: crate::cli::GlobalFlags) -> Result<()> {
 }
 
 fn stop_cmd(args: StopArgs, global: crate::cli::GlobalFlags) -> Result<()> {
-    let ctx = crate::core::context::HostContext::new(
+    let _ctx = crate::core::context::HostContext::new(
         global.root.as_deref(),
         global.lock_timeout,
     )?;
@@ -118,8 +118,8 @@ fn stop_cmd(args: StopArgs, global: crate::cli::GlobalFlags) -> Result<()> {
     ))
 }
 
-fn status_cmd(args: StatusArgs, global: crate::cli::GlobalFlags) -> Result<()> {
-    let ctx = crate::core::context::HostContext::new_readonly(
+fn status_cmd(_args: StatusArgs, global: crate::cli::GlobalFlags) -> Result<()> {
+    let _ctx = crate::core::context::HostContext::new_readonly(
         global.root.as_deref(),
         global.lock_timeout,
     )?;
@@ -134,7 +134,7 @@ fn status_cmd(args: StatusArgs, global: crate::cli::GlobalFlags) -> Result<()> {
 }
 
 fn cleanup_cmd(args: CleanupArgs, global: crate::cli::GlobalFlags) -> Result<()> {
-    let ctx = crate::core::context::HostContext::new(
+    let _ctx = crate::core::context::HostContext::new(
         global.root.as_deref(),
         global.lock_timeout,
     )?;

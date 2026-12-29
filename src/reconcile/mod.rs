@@ -4,8 +4,6 @@
 //! diff desired vs actual unit/systemd state, write changed units,
 //! orphan cleanup, daemon-reload, minimal restarts.
 
-use crate::core::errors::Result;
-
 /// Placeholder reconcile engine entry point.
 pub fn placeholder() {
     println!("Reconcile module - Phase 2");

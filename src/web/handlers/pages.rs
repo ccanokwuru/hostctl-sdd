@@ -21,7 +21,7 @@ use crate::deploy::{
     ServiceRollbackResult, StaticDeployer,
 };
 use crate::discovery::DiscoveryManager;
-use crate::manifest::{validate_name, validate_network_name};
+use crate::manifest::validate_name;
 use crate::runtime::{
     ContainerRuntimeCli, RealContainerRuntimeCli, RealSystemdUserCli, SystemdUserCli,
 };

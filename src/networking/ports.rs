@@ -119,7 +119,7 @@ pub fn save_ports(root: &Path, ports: &PortAllocations) -> Result<()> {
 impl PortAllocations {
     /// Return the set of ports that must never be allocated (reserved ports).
     pub fn reserved_set(&self) -> HashSet<u16> {
-        let mut set: HashSet<u16> = self.reserved.iter().copied().collect();
+        let set: HashSet<u16> = self.reserved.iter().copied().collect();
         set
     }
 

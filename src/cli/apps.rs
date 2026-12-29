@@ -340,7 +340,7 @@ fn list_cmd(args: ListArgs, global: crate::cli::GlobalFlags) -> Result<()> {
 
 /// Show app status
 fn status_cmd(args: StatusArgs, global: crate::cli::GlobalFlags) -> Result<()> {
-    let ctx = crate::core::context::HostContext::new_readonly(
+    let _ctx = crate::core::context::HostContext::new_readonly(
         global.root.as_deref(),
         global.lock_timeout,
     )?;
@@ -655,7 +655,7 @@ fn remove_cmd(args: RemoveArgs, global: crate::cli::GlobalFlags) -> Result<()> {
         }
     }
 
-    let ctx = crate::core::context::HostContext::new(
+    let _ctx = crate::core::context::HostContext::new(
         global.root.as_deref(),
         global.lock_timeout,
     )?;
@@ -671,7 +671,7 @@ fn remove_cmd(args: RemoveArgs, global: crate::cli::GlobalFlags) -> Result<()> {
 
 /// Start service
 fn start_cmd(args: StartArgs, global: crate::cli::GlobalFlags) -> Result<()> {
-    let ctx = crate::core::context::HostContext::new(
+    let _ctx = crate::core::context::HostContext::new(
         global.root.as_deref(),
         global.lock_timeout,
     )?;
@@ -687,7 +687,7 @@ fn start_cmd(args: StartArgs, global: crate::cli::GlobalFlags) -> Result<()> {
 
 /// Stop service
 fn stop_cmd(args: StopArgs, global: crate::cli::GlobalFlags) -> Result<()> {
-    let ctx = crate::core::context::HostContext::new(
+    let _ctx = crate::core::context::HostContext::new(
         global.root.as_deref(),
         global.lock_timeout,
     )?;
@@ -703,7 +703,7 @@ fn stop_cmd(args: StopArgs, global: crate::cli::GlobalFlags) -> Result<()> {
 
 /// Restart service
 fn restart_cmd(args: RestartArgs, global: crate::cli::GlobalFlags) -> Result<()> {
-    let ctx = crate::core::context::HostContext::new(
+    let _ctx = crate::core::context::HostContext::new(
         global.root.as_deref(),
         global.lock_timeout,
     )?;
@@ -719,7 +719,7 @@ fn restart_cmd(args: RestartArgs, global: crate::cli::GlobalFlags) -> Result<()>
 
 /// Show service logs
 fn logs_cmd(args: LogsArgs, global: crate::cli::GlobalFlags) -> Result<()> {
-    let ctx = crate::core::context::HostContext::new_readonly(
+    let _ctx = crate::core::context::HostContext::new_readonly(
         global.root.as_deref(),
         global.lock_timeout,
     )?;

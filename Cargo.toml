@@ -33,11 +33,6 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "json"]
 
 # Temp files
 tempfile = "3.9"
-# Directory paths
-directories = "5.0"
-# Globbing
-glob = "0.3"
-walkdir = "2.5"
 # Regex validation
 regex = "1.10"
 # URL validation

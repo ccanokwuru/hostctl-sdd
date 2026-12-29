@@ -1,18 +1,12 @@
 //! System management commands: init, doctor, sync
 
-use clap::{Args, Parser, Subcommand};
-use std::path::{Path, PathBuf};
+use clap::{Args, Subcommand};
+use std::path::Path;
 
-use crate::core::config::{
-    ensure_host_config, validate_name, DatabaseEngineManifest, HostConfig, NetworkManifest,
-    StaticAppManifest, WebServiceManifest,
-};
+use crate::core::config::{ensure_host_config, HostConfig, NetworkManifest};
 use crate::core::context::HostContext;
 use crate::core::errors::{HostctlError, Result};
-use crate::core::fs::{
-    atomic_symlink, ensure_dir, ensure_secret_dir, write_atomic, write_secret, DEFAULT_DIR_MODE,
-    SECRET_DIR_MODE,
-};
+use crate::core::fs::{ensure_dir, write_atomic, DEFAULT_DIR_MODE, SECRET_DIR_MODE};
 use crate::runtime::{Runtime, RuntimeKind};
 
 /// System management commands

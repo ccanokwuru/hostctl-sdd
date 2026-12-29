@@ -1,6 +1,6 @@
 //! Port allocation management commands
 
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, Subcommand};
 use crate::core::errors::{HostctlError, Result};
 
 /// Port management commands
@@ -62,7 +62,7 @@ impl PortsCmd {
     }
 }
 
-fn show_cmd(args: ShowArgs, global: crate::cli::GlobalFlags) -> Result<()> {
+fn show_cmd(_args: ShowArgs, global: crate::cli::GlobalFlags) -> Result<()> {
     let ctx = crate::core::context::HostContext::new_readonly(
         global.root.as_deref(),
         global.lock_timeout,
@@ -78,7 +78,7 @@ fn show_cmd(args: ShowArgs, global: crate::cli::GlobalFlags) -> Result<()> {
 }
 
 fn allocate_cmd(args: AllocateArgs, global: crate::cli::GlobalFlags) -> Result<()> {
-    let ctx = crate::core::context::HostContext::new(
+    let _ctx = crate::core::context::HostContext::new(
         global.root.as_deref(),
         global.lock_timeout,
     )?;
@@ -93,7 +93,7 @@ fn allocate_cmd(args: AllocateArgs, global: crate::cli::GlobalFlags) -> Result<(
 }
 
 fn release_cmd(args: ReleaseArgs, global: crate::cli::GlobalFlags) -> Result<()> {
-    let ctx = crate::core::context::HostContext::new(
+    let _ctx = crate::core::context::HostContext::new(
         global.root.as_deref(),
         global.lock_timeout,
     )?;
