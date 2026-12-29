@@ -1,0 +1,107 @@
+{% extends "base.html" %}
+{% block title %}Settings · hostctl{% endblock %}
+{% block content %}
+<h1>Settings</h1>
+{% if let Some(err) = error %}
+  <div class="alert error">{{ err }}</div>
+{% endif %}
+{% if let Some(msg) = flash %}
+  <div class="alert ok">{{ msg }}</div>
+{% endif %}
+
+<div class="panel">
+  <h2>Host configuration</h2>
+  <form method="post" action="/settings">
+    <input type="hidden" name="_csrf" value="{{ layout.csrf }}">
+    <div class="grid two">
+      <div class="stack">
+        <label>ACME email
+          <input type="email" name="acme_email" value="{{ acme_email }}" required>
+        </label>
+        <label><input type="checkbox" name="acme_staging" value="true" {% if acme_staging %}checked{% endif %} style="width:auto; display:inline;"> ACME staging</label>
+        <label>Caddy image
+          <input type="text" name="caddy_image" value="{{ caddy_image }}">
+        </label>
+        <label>Caddy memory limit
+          <input type="text" name="caddy_memory_limit" value="{{ caddy_memory_limit }}">
+        </label>
+      </div>
+      <div class="stack">
+        <label>Release retention
+          <input type="number" name="release_retention" value="{{ release_retention }}" min="1" max="50">
+        </label>
+        <label>Static retention
+          <input type="number" name="static_retention" value="{{ static_retention }}" min="1" max="50">
+        </label>
+        <label>Max upload (MB)
+          <input type="number" name="max_upload_mb" value="{{ max_upload_mb }}" min="1" max="512">
+        </label>
+        <label>Idle timeout (seconds; 0 disables auto-shutdown)
+          <input type="number" name="idle_timeout_secs" value="{{ idle_timeout_secs }}" min="0" max="86400">
+        </label>
+        <label>Session TTL (seconds; 300..604800)
+          <input type="number" name="session_ttl_secs" value="{{ session_ttl_secs }}" min="300" max="604800">
+        </label>
+      </div>
+    </div>
+    <h3>Public UI exposure</h3>
+    <label><input type="checkbox" name="public_enabled" value="true" {% if public_enabled %}checked{% endif %} style="width:auto; display:inline;"> Enable Caddy public exposure for the Web UI</label>
+    <div class="grid two">
+      <label>Public domain (FQDN)
+        <input type="text" name="public_domain" value="{{ public_domain }}" placeholder="panel.example.com">
+      </label>
+      <label>Allowed CIDRs (one per line or comma-separated; empty = all)
+        <textarea name="public_allowed_cidrs">{{ public_allowed_cidrs }}</textarea>
+      </label>
+    </div>
+    <button type="submit" class="primary">Save settings</button>
+  </form>
+</div>
+
+<div class="panel">
+  <h2>CI/CD deploy tokens</h2>
+  {% if let Some(token) = new_token %}
+    <div class="alert ok">
+      <strong>Token created — copy it now, it will not be shown again:</strong>
+      <div class="token-plain"><code>{{ token }}</code></div>
+    </div>
+  {% endif %}
+  <form method="post" action="/settings/tokens">
+    <input type="hidden" name="_csrf" value="{{ layout.csrf }}">
+    <div class="grid two">
+      <label>Label
+        <input type="text" name="label" placeholder="ci-web" required>
+      </label>
+      <label>Allowed apps (<code>*</code> for wildcard or comma-separated app names)
+        <input type="text" name="apps" value="*">
+      </label>
+    </div>
+    <button type="submit" class="primary">Create token</button>
+  </form>
+  <h3>Existing tokens</h3>
+  {% if tokens.is_empty() %}
+    <p class="muted">No deploy tokens created yet.</p>
+  {% else %}
+    <table>
+      <thead><tr><th>ID</th><th>Label</th><th>Scopes</th><th>Created</th><th>Last used</th><th></th></tr></thead>
+      <tbody>
+      {% for token in tokens %}
+        <tr>
+          <td><code>{{ token.id }}</code></td>
+          <td>{{ token.label }}</td>
+          <td><code>{{ token.scopes }}</code></td>
+          <td>{{ token.created_at }}</td>
+          <td>{{ token.last_used_at }}</td>
+          <td>
+            <form method="post" action="/settings/tokens/{{ token.id }}/revoke" class="inline">
+              <input type="hidden" name="_csrf" value="{{ layout.csrf }}">
+              <button type="submit" class="danger">Revoke</button>
+            </form>
+          </td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  {% endif %}
+</div>
+{% endblock %}

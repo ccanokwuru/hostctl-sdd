@@ -1,0 +1,55 @@
+{% extends "base.html" %}
+{% block title %}Dashboard · hostctl{% endblock %}
+{% block content %}
+<h1>Dashboard</h1>
+{% if let Some(err) = error %}
+  <div class="alert error">{{ err }}</div>
+{% endif %}
+<div id="metrics" hx-get="/partials/metrics" hx-trigger="every 5s" hx-swap="innerHTML">
+  {% include "metrics_partial.html" %}
+</div>
+<div class="grid two">
+  <div class="panel">
+    <h2>Web services</h2>
+    {% if services.is_empty() %}
+      <p class="muted">No web services registered.</p>
+    {% else %}
+      <table>
+        <thead><tr><th>Service</th><th>State</th><th>Domains</th></tr></thead>
+        <tbody>
+        {% for card in services %}
+          <tr>
+            <td><a href="/apps/{{ card.name }}">{{ card.name }}</a></td>
+            <td>{{ card.status }}</td>
+            <td>{{ card.detail }}</td>
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    {% endif %}
+  </div>
+  <div class="panel">
+    <h2>Databases</h2>
+    {% if databases.is_empty() %}
+      <p class="muted">No database engines installed.</p>
+    {% else %}
+      <table>
+        <thead><tr><th>Engine</th><th>State</th><th>Detail</th></tr></thead>
+        <tbody>
+        {% for card in databases %}
+          <tr>
+            <td>{{ card.name }}</td>
+            <td>{{ card.status }}</td>
+            <td>{{ card.detail }}</td>
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    {% endif %}
+  </div>
+</div>
+<div class="panel">
+  <h2>Caddy</h2>
+  <p><strong>{{ caddy.name }}</strong>: {{ caddy.status }} <span class="muted">{{ caddy.detail }}</span></p>
+</div>
+{% endblock %}

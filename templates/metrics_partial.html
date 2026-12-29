@@ -1,0 +1,43 @@
+<div class="grid four">
+  <div class="panel stat">
+    <div class="label">RAM</div>
+    <div class="value">{{ metrics.ram_used_mb }} / {{ metrics.ram_total_mb }} MB</div>
+    <div class="bar {% if metrics.ram_pct >= 85 %}danger{% else if metrics.ram_pct >= 70 %}warn{% endif %}"><span style="width: {{ metrics.ram_pct }}%"></span></div>
+    <div class="muted small">{{ metrics.ram_pct }}% used</div>
+  </div>
+  <div class="panel stat">
+    <div class="label">Swap</div>
+    <div class="value">{{ metrics.swap_used_mb }} / {{ metrics.swap_total_mb }} MB</div>
+    <div class="bar {% if metrics.swap_pct >= 85 %}danger{% else if metrics.swap_pct >= 70 %}warn{% endif %}"><span style="width: {{ metrics.swap_pct }}%"></span></div>
+    <div class="muted small">{{ metrics.swap_pct }}% used</div>
+  </div>
+  <div class="panel stat">
+    <div class="label">CPU</div>
+    <div class="value">{{ metrics.cpu_pct }}%</div>
+    <div class="bar"><span style="width: {{ metrics.cpu_pct }}%"></span></div>
+    <div class="muted small">since boot</div>
+  </div>
+  <div class="panel stat">
+    <div class="label">Disk /</div>
+    <div class="value">{{ metrics.disk_used_gb }} / {{ metrics.disk_total_gb }} GB</div>
+    <div class="bar {% if metrics.disk_pct >= 80 %}danger{% else if metrics.disk_pct >= 70 %}warn{% endif %}"><span style="width: {{ metrics.disk_pct }}%"></span></div>
+    <div class="muted small">{{ metrics.disk_pct }}% used</div>
+  </div>
+</div>
+{% if !metrics.warning.is_empty() %}
+  <div class="alert warn">{{ metrics.warning }}</div>
+{% endif %}
+<div class="grid two">
+  <div class="panel">
+    <h3>Containers</h3>
+    <p><strong>{{ metrics.containers_running }}</strong> running / {{ metrics.containers_total }} total</p>
+  </div>
+  <div class="panel">
+    <h3>Quick actions</h3>
+    <form method="post" action="/api/v1/sync" hx-post="/api/v1/sync" hx-target="#sync-result" hx-swap="innerHTML">
+      <input type="hidden" name="_csrf" value="{{ layout.csrf }}">
+      <button type="submit" class="primary">Run sync</button>
+    </form>
+    <div id="sync-result" class="small muted" style="margin-top: 0.5rem;"></div>
+  </div>
+</div>

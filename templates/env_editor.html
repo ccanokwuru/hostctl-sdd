@@ -1,0 +1,42 @@
+﻿{% extends "base.html" %}
+{% block title %}{{ app_name }} .env Â· hostctl{% endblock %}
+{% block content %}
+<div class="row" style="justify-content: space-between; margin-bottom: 0.8rem;">
+  <h1>{{ app_name }} Â· Environment</h1>
+  <a class="btn" href="/apps/{{ app_name }}">Back to app</a>
+</div>
+{% if let Some(err) = error %}
+  <div class="alert error">{{ err }}</div>
+{% endif %}
+{% if let Some(msg) = flash %}
+  <div class="alert ok">{{ msg }}</div>
+{% endif %}
+<div class="panel">
+  <p class="small muted">Values are masked by default. Click Reveal to view a single value over the
+  authenticated channel. Leave a field blank to keep its existing value. The file is written atomically with mode 0600.</p>
+  <form hx-put="/apps/{{ app_name }}/env" hx-target="#env-result" hx-swap="innerHTML">
+    <input type="hidden" name="_csrf" value="{{ layout.csrf }}">
+    {% if entries.is_empty() %}
+      <p class="muted">No environment variables configured.</p>
+    {% endif %}
+    {% for row in entries %}
+      <div class="row" style="margin-bottom: 0.55rem;">
+        <code style="min-width: 180px;">{{ row.key }}</code>
+        <input type="password" name="env:{{ row.key }}" id="env-{{ loop.index0 }}" value="" placeholder="â€¢â€¢â€¢â€¢" style="flex: 1; margin-top: 0;">
+        <button type="button" data-reveal-url="/apps/{{ app_name }}/env?reveal={{ row.key }}" data-target="env-{{ loop.index0 }}">Reveal</button>
+      </div>
+    {% endfor %}
+    <div class="actions">
+      <button type="submit" class="primary">Save environment</button>
+    </div>
+  </form>
+  <div id="env-result" class="small muted"></div>
+</div>
+{% if !raw.is_empty() %}
+<div class="panel">
+  <h2>Raw keys</h2>
+  <pre class="code">{{ raw }}</pre>
+</div>
+{% endif %}
+{% endblock %}
+

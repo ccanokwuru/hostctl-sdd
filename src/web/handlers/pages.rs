@@ -1,0 +1,1045 @@
+//! Dashboard and Apps handlers (SSR + HTMX partials, SPEC-08 Section 3).
+
+use std::collections::HashMap;
+use std::fs;
+use std::process::Command;
+
+use axum::extract::{Form, FromRequest, Multipart, Path as AxumPath, Query, State};
+use axum::http::{header, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::Extension;
+use serde::Deserialize;
+
+use crate::core::config::{
+    load_host_config, AppConfig, AppType, HealthConfig, NetworkAttachment, ResourceLimits,
+    StaticAppManifest, WebServiceManifest, WwwRedirect, MANIFEST_SCHEMA_VERSION,
+};
+use crate::core::errors::{HostctlError, Result};
+use crate::core::fs::{ensure_dir_default, write_atomic};
+use crate::deploy::resolve_current_release;
+use crate::deploy::StaticDeployer;
+use crate::discovery::DiscoveryManager;
+use crate::manifest::{validate_name, validate_network_name};
+use crate::security::session::Session;
+use crate::web::assets::asset_urls;
+use crate::web::env::{env_file_path, merge_updates, parse_env, read_env, render_env, validate_env_entry, write_env};
+use crate::web::handlers::{
+    audit_ui, csrf_valid, error_page, error_status, form_bool, fragment, layout, redirect_flash,
+    render, render_status, split_csv, try_lock, FlashQuery,
+};
+use crate::web::metrics::{collect_health_cards, collect_metrics};
+use crate::web::state::AppState;
+use crate::web::sync::sync_root;
+use crate::web::templates::{
+    AppDetailTemplate, AppNewTemplate, AppView, AppsListTemplate, DashboardTemplate, EnvEditorTemplate,
+    EnvRow, MetricsPartialTemplate, ReleaseRow, ServiceRow, StaticRow,
+};
+use crate::web::upload::{deploy_static_upload, receive_multipart};
+
+/// Resolve a manifest by name, preferring `@statics` then `@web-services`.
+enum ManifestKind {
+    Static(StaticAppManifest),
+    Service(WebServiceManifest),
+}
+
+fn load_manifest(root: &std::path::Path, name: &str) -> Result<ManifestKind> {
+    validate_name(name)?;
+    let static_path = root.join("@statics").join(name).join("app.json");
+    if static_path.is_file() {
+        let content = fs::read_to_string(&static_path).map_err(|e| {
+            HostctlError::io_error(format!("Failed to read {}: {}", static_path.display(), e))
+        })?;
+        let manifest: StaticAppManifest = serde_json::from_str(&content)
+            .map_err(|e| HostctlError::validation(format!("Invalid static manifest: {}", e)))?;
+        manifest.validate_syntax()?;
+        return Ok(ManifestKind::Static(manifest));
+    }
+    let service_path = root.join("@web-services").join(name).join("app.json");
+    if service_path.is_file() {
+        let content = fs::read_to_string(&service_path).map_err(|e| {
+            HostctlError::io_error(format!("Failed to read {}: {}", service_path.display(), e))
+        })?;
+        let manifest: WebServiceManifest = serde_json::from_str(&content)
+            .map_err(|e| HostctlError::validation(format!("Invalid service manifest: {}", e)))?;
+        manifest.validate_syntax()?;
+        return Ok(ManifestKind::Service(manifest));
+    }
+    Err(HostctlError::not_found(format!(
+        "App '{}' not found under @statics or @web-services",
+        name
+    )))
+}
+
+fn www_redirect_str(value: &WwwRedirect) -> String {
+    match value {
+        WwwRedirect::None => "none",
+        WwwRedirect::ToApex => "to-apex",
+        WwwRedirect::ToWww => "to-www",
+    }
+    .to_string()
+}
+
+fn parse_www_redirect(raw: &str) -> Result<WwwRedirect> {
+    match raw.trim() {
+        "none" | "" => Ok(WwwRedirect::None),
+        "to-apex" => Ok(WwwRedirect::ToApex),
+        "to-www" => Ok(WwwRedirect::ToWww),
+        other => Err(HostctlError::validation(format!(
+            "Invalid wwwRedirect '{}'",
+            other
+        ))),
+    }
+}
+
+fn list_releases(app_dir: &std::path::Path) -> Vec<String> {
+    let releases_dir = app_dir.join("releases");
+    let Ok(entries) = fs::read_dir(&releases_dir) else {
+        return Vec::new();
+    };
+    let mut ids: Vec<String> = entries
+        .filter_map(|e| e.ok())
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if name.starts_with('.') {
+                return None;
+            }
+            let meta = fs::symlink_metadata(e.path()).ok()?;
+            if meta.file_type().is_dir() && !meta.file_type().is_symlink() {
+                Some(name)
+            } else {
+                None
+            }
+        })
+        .collect();
+    ids.sort();
+    ids
+}
+
+fn status_from_err(err: &HostctlError) -> StatusCode {
+    error_status(err)
+}
+
+async fn render_detail(
+    state: &AppState,
+    session: &Session,
+    name: &str,
+    error: Option<String>,
+    flash: Option<String>,
+    status: StatusCode,
+) -> Response {
+    let kind = match load_manifest(state.root(), name) {
+        Ok(kind) => kind,
+        Err(err) => return error_page(error_status(&err), &err.to_string()),
+    };
+    let (app_view, releases, current_release) = match kind {
+        ManifestKind::Static(manifest) => {
+            let app_dir = state.root().join("@statics").join(name);
+            let current = resolve_current_release(&app_dir).ok().flatten();
+            let releases: Vec<ReleaseRow> = list_releases(&app_dir)
+                .into_iter()
+                .map(|id| ReleaseRow {
+                    current: current.as_deref() == Some(id.as_str()),
+                    id,
+                })
+                .collect();
+            let view = AppView {
+                name: manifest.base.name.clone(),
+                kind_label: "static".to_string(),
+                enabled: manifest.base.enabled.to_string(),
+                domains: manifest.domains.join(", "),
+                static_app: true,
+                root: manifest.root.clone(),
+                index: manifest.index.clone(),
+                www_redirect: www_redirect_str(&manifest.www_redirect),
+                spa: manifest.spa,
+                compression: manifest.compression,
+                image: String::new(),
+                internal_port: 0,
+                memory: String::new(),
+                cpus: String::new(),
+                health_path: String::new(),
+                env_file: String::new(),
+            };
+            (
+                view,
+                releases,
+                current.unwrap_or_else(|| "none".to_string()),
+            )
+        }
+        ManifestKind::Service(manifest) => {
+            let resources = manifest.resources.clone().unwrap_or_default();
+            let health_path = manifest
+                .health
+                .as_ref()
+                .map(|h| h.path.clone())
+                .unwrap_or_default();
+            let view = AppView {
+                name: manifest.base.name.clone(),
+                kind_label: "service".to_string(),
+                enabled: manifest.base.enabled.to_string(),
+                domains: manifest.domains.join(", "),
+                static_app: false,
+                root: String::new(),
+                index: String::new(),
+                www_redirect: "none".to_string(),
+                spa: false,
+                compression: manifest.compression,
+                image: manifest.image.clone(),
+                internal_port: manifest.internal_port,
+                memory: resources.memory,
+                cpus: format!("{}", resources.cpus),
+                health_path,
+                env_file: manifest.env_file.clone(),
+            };
+            (view, Vec::new(), "none".to_string())
+        }
+    };
+    let template = AppDetailTemplate {
+        layout: layout(session, "apps"),
+        app: app_view,
+        error,
+        flash,
+        current_release,
+        releases,
+    };
+    render_status(status, &template)
+}
+
+pub async fn dashboard(
+    State(state): State<AppState>,
+    Extension(session): Extension<Session>,
+) -> Response {
+    let root = state.root().to_path_buf();
+    let host = load_host_config(&root).unwrap_or_default();
+    let (metrics, cards) = tokio::task::spawn_blocking(move || {
+        let metrics = collect_metrics();
+        let cards = collect_health_cards(&root, &host);
+        (metrics, cards)
+    })
+    .await
+    .unwrap_or_else(|_| (Default::default(), (Vec::new(), Vec::new(), Default::default())));
+    let template = DashboardTemplate {
+        layout: layout(&session, "dashboard"),
+        metrics,
+        services: cards.0,
+        databases: cards.1,
+        caddy: cards.2,
+        error: None,
+    };
+    render(&template)
+}
+
+pub async fn metrics_partial(
+    State(_state): State<AppState>,
+    Extension(session): Extension<Session>,
+) -> Response {
+    let metrics = tokio::task::spawn_blocking(collect_metrics)
+        .await
+        .unwrap_or_default();
+    let template = MetricsPartialTemplate {
+        layout: layout(&session, "dashboard"),
+        metrics,
+    };
+    render(&template)
+}
+
+pub async fn apps_list(
+    State(state): State<AppState>,
+    Extension(session): Extension<Session>,
+    Query(query): Query<FlashQuery>,
+) -> Response {
+    let discovered = match DiscoveryManager::scan(state.root()) {
+        Ok(d) => d,
+        Err(err) => {
+            return render_status(
+                error_status(&err),
+                &AppsListTemplate {
+                    layout: layout(&session, "apps"),
+                    statics: Vec::new(),
+                    services: Vec::new(),
+                    error: Some(err.to_string()),
+                    flash: query.flash,
+                },
+            )
+        }
+    };
+    let statics: Vec<StaticRow> = discovered
+        .statics
+        .iter()
+        .map(|app| StaticRow {
+            name: app.base.name.clone(),
+            enabled: app.base.enabled,
+            domains: app.domains.join(", "),
+        })
+        .collect();
+    let services: Vec<ServiceRow> = discovered
+        .services
+        .iter()
+        .map(|svc| ServiceRow {
+            name: svc.base.name.clone(),
+            enabled: svc.base.enabled,
+            domains: svc.domains.join(", "),
+            image: svc.image.clone(),
+        })
+        .collect();
+    let template = AppsListTemplate {
+        layout: layout(&session, "apps"),
+        statics,
+        services,
+        error: None,
+        flash: query.flash,
+    };
+    render(&template)
+}
+
+pub async fn app_new_get(
+    State(_state): State<AppState>,
+    Extension(session): Extension<Session>,
+) -> Response {
+    let template = AppNewTemplate {
+        layout: layout(&session, "apps"),
+        error: None,
+        kind: "static".to_string(),
+        name: String::new(),
+        domains: String::new(),
+        root: ".".to_string(),
+        index: "index.html".to_string(),
+        image: String::new(),
+        internal_port: 3000,
+        health_path: "/health".to_string(),
+    };
+    render(&template)
+}
+
+fn new_form_template(
+    session: &Session,
+    error: String,
+    form: &HashMap<String, String>,
+) -> AppNewTemplate {
+    let get = |key: &str, default: &str| {
+        form.get(key)
+            .cloned()
+            .unwrap_or_else(|| default.to_string())
+    };
+    AppNewTemplate {
+        layout: layout(session, "apps"),
+        error: Some(error),
+        kind: get("app_type", "static"),
+        name: get("name", ""),
+        domains: get("domains", ""),
+        root: get("root", "."),
+        index: get("index", "index.html"),
+        image: get("image", ""),
+        internal_port: form
+            .get("internal_port")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(3000),
+        health_path: get("health_path", "/health"),
+    }
+}
+
+pub async fn app_new_post(
+    State(state): State<AppState>,
+    Extension(session): Extension<Session>,
+    Form(form): Form<HashMap<String, String>>,
+) -> Response {
+    let _guard = state.begin_mutation();
+    let lock = match try_lock(&state, "create app") {
+        Ok(lock) => lock,
+        Err(err) => {
+            return render_status(
+                error_status(&err),
+                &new_form_template(&session, err.to_string(), &form),
+            )
+        }
+    };
+    match create_app(&state, &form).await {
+        Ok(name) => {
+            audit_ui(state.root(), &session, "app.create", &name, "ok");
+            drop(lock);
+            redirect_flash(&format!("/apps/{}", name), "App created")
+        }
+        Err(err) => {
+            audit_ui(state.root(), &session, "app.create", form.get("name").map(|s| s.as_str()).unwrap_or(""), "failure");
+            drop(lock);
+            render_status(
+                error_status(&err),
+                &new_form_template(&session, err.to_string(), &form),
+            )
+        }
+    }
+}
+
+async fn create_app(state: &AppState, form: &HashMap<String, String>) -> Result<String> {
+    let root = state.root();
+    let name = form.get("name").map(|s| s.trim()).unwrap_or("");
+    validate_name(name)?;
+    let kind = form.get("app_type").map(|s| s.as_str()).unwrap_or("static");
+    let domains = split_csv(form.get("domains").map(|s| s.as_str()).unwrap_or(""));
+    let env_raw = form.get("env").map(|s| s.as_str()).unwrap_or("");
+    let env_entries = parse_env(env_raw);
+    for (key, value) in &env_entries {
+        validate_env_entry(key, value)?;
+    }
+
+    if root.join("@statics").join(name).exists() || root.join("@web-services").join(name).exists() {
+        return Err(HostctlError::already_exists(format!(
+            "App '{}' already exists",
+            name
+        )));
+    }
+
+    let discovered = DiscoveryManager::scan(root)?;
+    let service_names: Vec<String> = discovered
+        .services
+        .iter()
+        .map(|s| s.base.name.clone())
+        .collect();
+
+    if kind == "service" {
+        let image = form
+            .get("image")
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| HostctlError::validation("image is required for a web service"))?;
+        let internal_port: u16 = form
+            .get("internal_port")
+            .and_then(|v| v.trim().parse().ok())
+            .filter(|p| *p > 0)
+            .ok_or_else(|| HostctlError::validation("internal_port must be 1..=65535"))?;
+        let networks: Vec<NetworkAttachment> = if domains.is_empty() {
+            vec![NetworkAttachment {
+                name: "internal".to_string(),
+                alias: None,
+            }]
+        } else {
+            vec![NetworkAttachment {
+                name: "public-web".to_string(),
+                alias: None,
+            }]
+        };
+        let health_path = form
+            .get("health_path")
+            .map(|s| s.trim().to_string())
+            .unwrap_or_else(|| "/health".to_string());
+        let health = if health_path.is_empty() {
+            None
+        } else {
+            Some(HealthConfig {
+                path: health_path,
+                interval_secs: 30,
+                timeout_secs: 5,
+                startup_timeout_secs: 90,
+            })
+        };
+        let manifest = WebServiceManifest {
+            base: AppConfig {
+                schema_version: MANIFEST_SCHEMA_VERSION,
+                name: name.to_string(),
+                app_type: AppType::Service,
+                enabled: true,
+            },
+            domains,
+            image,
+            internal_port,
+            protocol: "http".to_string(),
+            websocket: false,
+            compression: form_bool(form, "compression"),
+            headers: HashMap::new(),
+            networks,
+            database: None,
+            health,
+            resources: Some(ResourceLimits::default()),
+            publish_host_port: false,
+            publish_bind: "127.0.0.1".to_string(),
+            env_file: "deployment.env".to_string(),
+        };
+        let network_names: Vec<String> = discovered
+            .networks
+            .iter()
+            .map(|n| n.name.clone())
+            .collect();
+        let engines: Vec<crate::manifest::DatabaseEngine> = discovered
+            .databases
+            .iter()
+            .filter(|d| d.base.enabled)
+            .map(|d| d.engine)
+            .collect();
+        manifest.validate(&network_names, &engines)?;
+
+        let dir = root.join("@web-services").join(name);
+        ensure_dir_default(&dir)?;
+        let mut json = serde_json::to_vec_pretty(&manifest).map_err(HostctlError::json_error)?;
+        json.push(b'\n');
+        write_atomic(&dir.join("app.json"), &json)?;
+        if !env_entries.is_empty() {
+            write_env(&dir.join("deployment.env"), &render_env(&env_entries))?;
+        }
+    } else if kind == "static" {
+        let root_path = form
+            .get("root")
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .unwrap_or(".")
+            .to_string();
+        let index = form
+            .get("index")
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("index.html")
+            .to_string();
+        let manifest = StaticAppManifest {
+            base: AppConfig {
+                schema_version: MANIFEST_SCHEMA_VERSION,
+                name: name.to_string(),
+                app_type: AppType::Static,
+                enabled: true,
+            },
+            domains,
+            www_redirect: WwwRedirect::None,
+            root: root_path,
+            index,
+            spa: form_bool(form, "spa"),
+            compression: form.get("compression").map(|_| form_bool(form, "compression")).unwrap_or(true),
+            headers: HashMap::new(),
+            subpaths: Vec::new(),
+        };
+        manifest.validate(&service_names)?;
+        let dir = root.join("@statics").join(name);
+        ensure_dir_default(&dir)?;
+        let mut json = serde_json::to_vec_pretty(&manifest).map_err(HostctlError::json_error)?;
+        json.push(b'\n');
+        write_atomic(&dir.join("app.json"), &json)?;
+        if !env_entries.is_empty() {
+            write_env(&dir.join("deployment.env"), &render_env(&env_entries))?;
+        }
+    } else {
+        return Err(HostctlError::validation(format!(
+            "Unsupported app type '{}'",
+            kind
+        )));
+    }
+
+    sync_root(root, false).await?;
+    Ok(name.to_string())
+}
+
+pub async fn app_detail_get(
+    State(state): State<AppState>,
+    Extension(session): Extension<Session>,
+    AxumPath(name): AxumPath<String>,
+    Query(query): Query<FlashQuery>,
+) -> Response {
+    render_detail(
+        &state,
+        &session,
+        &name,
+        None,
+        query.flash,
+        StatusCode::OK,
+    )
+    .await
+}
+
+pub async fn app_update_put(
+    State(state): State<AppState>,
+    Extension(session): Extension<Session>,
+    AxumPath(name): AxumPath<String>,
+    Form(form): Form<HashMap<String, String>>,
+) -> Response {
+    let _guard = state.begin_mutation();
+    let lock = match try_lock(&state, "update app") {
+        Ok(lock) => lock,
+        Err(err) => return fragment(error_status(&err), "alert error", &err.to_string()),
+    };
+    let result = update_app(&state, &name, &form).await;
+    drop(lock);
+    match result {
+        Ok(()) => {
+            audit_ui(state.root(), &session, "app.update", &name, "ok");
+            fragment(StatusCode::OK, "alert ok", "Manifest saved")
+        }
+        Err(err) => {
+            audit_ui(state.root(), &session, "app.update", &name, "failure");
+            fragment(error_status(&err), "alert error", &err.to_string())
+        }
+    }
+}
+
+async fn update_app(state: &AppState, name: &str, form: &HashMap<String, String>) -> Result<()> {
+    let root = state.root();
+    let kind = load_manifest(root, name)?;
+    let discovered = DiscoveryManager::scan(root)?;
+
+    match kind {
+        ManifestKind::Static(mut manifest) => {
+            if let Some(enabled) = form.get("enabled") {
+                manifest.base.enabled = enabled == "true";
+            }
+            if let Some(domains) = form.get("domains") {
+                manifest.domains = split_csv(domains);
+            }
+            if let Some(root_path) = form.get("root") {
+                manifest.root = root_path.trim().to_string();
+            }
+            if let Some(index) = form.get("index") {
+                manifest.index = index.trim().to_string();
+            }
+            if let Some(redirect) = form.get("www_redirect") {
+                manifest.www_redirect = parse_www_redirect(redirect)?;
+            }
+            manifest.spa = form_bool(form, "spa");
+            manifest.compression = form_bool(form, "compression");
+            let service_names: Vec<String> = discovered
+                .services
+                .iter()
+                .map(|s| s.base.name.clone())
+                .collect();
+            manifest.validate(&service_names)?;
+            let dir = root.join("@statics").join(name);
+            let mut json = serde_json::to_vec_pretty(&manifest).map_err(HostctlError::json_error)?;
+            json.push(b'\n');
+            write_atomic(&dir.join("app.json"), &json)?;
+        }
+        ManifestKind::Service(mut manifest) => {
+            if let Some(enabled) = form.get("enabled") {
+                manifest.base.enabled = enabled == "true";
+            }
+            if let Some(domains) = form.get("domains") {
+                manifest.domains = split_csv(domains);
+            }
+            if let Some(image) = form.get("image") {
+                manifest.image = image.trim().to_string();
+            }
+            if let Some(port) = form.get("internal_port") {
+                manifest.internal_port = port
+                    .trim()
+                    .parse::<u16>()
+                    .map_err(|_| HostctlError::validation("internal_port must be 1..=65535"))?;
+            }
+            if let Some(memory) = form.get("memory") {
+                if let Some(res) = manifest.resources.as_mut() {
+                    res.memory = memory.trim().to_string();
+                } else {
+                    let mut res = ResourceLimits::default();
+                    res.memory = memory.trim().to_string();
+                    manifest.resources = Some(res);
+                }
+            }
+            if let Some(cpus) = form.get("cpus") {
+                let value: f32 = cpus
+                    .trim()
+                    .parse()
+                    .map_err(|_| HostctlError::validation("cpus must be a number"))?;
+                if let Some(res) = manifest.resources.as_mut() {
+                    res.cpus = value;
+                } else {
+                    let mut res = ResourceLimits::default();
+                    res.cpus = value;
+                    manifest.resources = Some(res);
+                }
+            }
+            if let Some(path) = form.get("health_path") {
+                let path = path.trim();
+                if path.is_empty() {
+                    manifest.health = None;
+                } else if let Some(health) = manifest.health.as_mut() {
+                    health.path = path.to_string();
+                } else {
+                    manifest.health = Some(HealthConfig {
+                        path: path.to_string(),
+                        interval_secs: 30,
+                        timeout_secs: 5,
+                        startup_timeout_secs: 90,
+                    });
+                }
+            }
+            if let Some(env_file) = form.get("env_file") {
+                manifest.env_file = env_file.trim().to_string();
+            }
+            manifest.compression = form_bool(form, "compression");
+            let network_names: Vec<String> = discovered
+                .networks
+                .iter()
+                .map(|n| n.name.clone())
+                .collect();
+            let engines: Vec<crate::manifest::DatabaseEngine> = discovered
+                .databases
+                .iter()
+                .filter(|d| d.base.enabled)
+                .map(|d| d.engine)
+                .collect();
+            manifest.validate(&network_names, &engines)?;
+            let dir = root.join("@web-services").join(name);
+            let mut json = serde_json::to_vec_pretty(&manifest).map_err(HostctlError::json_error)?;
+            json.push(b'\n');
+            write_atomic(&dir.join("app.json"), &json)?;
+        }
+    }
+    sync_root(root, false).await?;
+    let _ = asset_urls();
+    Ok(())
+}
+
+pub async fn app_rollback_post(
+    State(state): State<AppState>,
+    Extension(session): Extension<Session>,
+    AxumPath(name): AxumPath<String>,
+    Form(form): Form<HashMap<String, String>>,
+) -> Response {
+    let _guard = state.begin_mutation();
+    let lock = match try_lock(&state, "rollback app") {
+        Ok(lock) => lock,
+        Err(err) => {
+            return render_detail(
+                &state,
+                &session,
+                &name,
+                Some(err.to_string()),
+                None,
+                error_status(&err),
+            )
+            .await
+        }
+    };
+    let release = form
+        .get("release")
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let root = state.root().to_path_buf();
+    let app = name.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        StaticDeployer::rollback_with_options(&root, &app, release.as_deref(), false)
+    })
+    .await
+    .map_err(|e| HostctlError::io_error(format!("Rollback task failed: {}", e)))
+    .and_then(|r| r);
+    match result {
+        Ok(result) => {
+            let _ = sync_root(state.root(), false).await;
+            drop(lock);
+            audit_ui(state.root(), &session, "app.rollback", &name, "ok");
+            redirect_flash(
+                &format!("/apps/{}", name),
+                &format!("Rolled back to release {}", result.current),
+            )
+        }
+        Err(err) => {
+            drop(lock);
+            audit_ui(state.root(), &session, "app.rollback", &name, "failure");
+            let status = status_from_err(&err);
+            render_detail(&state, &session, &name, Some(err.to_string()), None, status).await
+        }
+    }
+}
+
+pub async fn app_action_post(
+    State(state): State<AppState>,
+    Extension(session): Extension<Session>,
+    AxumPath(name): AxumPath<String>,
+    Form(form): Form<HashMap<String, String>>,
+) -> Response {
+    let action = form
+        .get("action")
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default();
+    if !matches!(action.as_str(), "start" | "stop" | "restart") {
+        return render_detail(
+            &state,
+            &session,
+            &name,
+            Some("Invalid action; expected start, stop, or restart".to_string()),
+            None,
+            StatusCode::BAD_REQUEST,
+        )
+        .await;
+    }
+    match load_manifest(state.root(), &name) {
+        Ok(ManifestKind::Service(_)) => {}
+        Ok(ManifestKind::Static(_)) => {
+            return render_detail(
+                &state,
+                &session,
+                &name,
+                Some("Static apps have no systemd unit to control".to_string()),
+                None,
+                StatusCode::BAD_REQUEST,
+            )
+            .await
+        }
+        Err(err) => {
+            let status = error_status(&err);
+            return render_detail(&state, &session, &name, Some(err.to_string()), None, status).await;
+        }
+    }
+    let _guard = state.begin_mutation();
+    let unit = format!("hostctl-svc-{}.service", name);
+    let action_cmd = action.clone();
+    let output = tokio::task::spawn_blocking(move || {
+        Command::new("systemctl")
+            .args(["--user", &action_cmd, &unit])
+            .output()
+    })
+    .await;
+    match output {
+        Ok(Ok(out)) if out.status.success() => {
+            audit_ui(state.root(), &session, &format!("app.{}", action), &name, "ok");
+            redirect_flash(
+                &format!("/apps/{}", name),
+                &format!("Service {} requested", action),
+            )
+        }
+        Ok(Ok(out)) => {
+            let detail = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            let msg = if detail.is_empty() {
+                format!("systemctl {} failed", action)
+            } else {
+                format!("systemctl {} failed: {}", action, detail)
+            };
+            audit_ui(state.root(), &session, &format!("app.{}", action), &name, "failure");
+            render_detail(
+                &state,
+                &session,
+                &name,
+                Some(msg),
+                None,
+                StatusCode::BAD_GATEWAY,
+            )
+            .await
+        }
+        Ok(Err(err)) => {
+            audit_ui(state.root(), &session, &format!("app.{}", action), &name, "failure");
+            render_detail(
+                &state,
+                &session,
+                &name,
+                Some(format!("Failed to invoke systemctl: {}", err)),
+                None,
+                StatusCode::BAD_GATEWAY,
+            )
+            .await
+        }
+        Err(err) => render_detail(
+            &state,
+            &session,
+            &name,
+            Some(format!("Task join error: {}", err)),
+            None,
+            StatusCode::INTERNAL_SERVER_ERROR,
+        )
+        .await,
+    }
+}
+
+pub async fn app_deploy_post(
+    State(state): State<AppState>,
+    Extension(session): Extension<Session>,
+    AxumPath(name): AxumPath<String>,
+    request: axum::extract::Request,
+) -> Response {
+    let content_type = request
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+
+    let kind = match load_manifest(state.root(), &name) {
+        Ok(kind) => kind,
+        Err(err) => return error_page(error_status(&err), &err.to_string()),
+    };
+
+    if matches!(kind, ManifestKind::Service(_)) {
+        return render_detail(
+            &state,
+            &session,
+            &name,
+            Some("Service image deployment is not available through the UI yet".to_string()),
+            None,
+            StatusCode::NOT_IMPLEMENTED,
+        )
+        .await;
+    }
+
+    let headers = request.headers().clone();
+    if !content_type.starts_with("multipart/form-data") {
+        return render_detail(
+            &state,
+            &session,
+            &name,
+            Some("Static apps require a multipart archive upload".to_string()),
+            None,
+            StatusCode::BAD_REQUEST,
+        )
+        .await;
+    }
+
+    let config = match state.load_config() {
+        Ok(c) => c,
+        Err(err) => return error_page(error_status(&err), &err.to_string()),
+    };
+    let max_mb = config.max_upload_mb;
+    let multipart = match <Multipart as FromRequest<AppState>>::from_request(request, &state).await {
+        Ok(m) => m,
+        Err(_) => {
+            return render_detail(
+                &state,
+                &session,
+                &name,
+                Some("Invalid multipart upload".to_string()),
+                None,
+                StatusCode::BAD_REQUEST,
+            )
+            .await
+        }
+    };
+    let upload = match receive_multipart(multipart, max_mb).await {
+        Ok(u) => u,
+        Err(err) => {
+            return render_detail(
+                &state,
+                &session,
+                &name,
+                Some(err.to_string()),
+                None,
+                error_status(&err),
+            )
+            .await
+        }
+    };
+    if !csrf_valid(&session, &headers, upload.csrf.as_deref()) {
+        audit_ui(state.root(), &session, "app.deploy", &name, "csrf_rejected");
+        return fragment(
+            StatusCode::FORBIDDEN,
+            "alert error",
+            "CSRF validation failed",
+        );
+    }
+    let Some(path) = upload.path.as_deref() else {
+        return render_detail(
+            &state,
+            &session,
+            &name,
+            Some("No archive file was uploaded".to_string()),
+            None,
+            StatusCode::BAD_REQUEST,
+        )
+        .await;
+    };
+    match deploy_static_upload(&state, &name, path, upload.tag.as_deref()).await {
+        Ok(result) => {
+            audit_ui(state.root(), &session, "app.deploy", &name, "ok");
+            redirect_flash(
+                &format!("/apps/{}", name),
+                &format!("Deployed release {}", result.release),
+            )
+        }
+        Err(err) => {
+            audit_ui(state.root(), &session, "app.deploy", &name, "failure");
+            let status = error_status(&err);
+            render_detail(&state, &session, &name, Some(err.to_string()), None, status).await
+        }
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct RevealQuery {
+    pub reveal: Option<String>,
+}
+
+pub async fn app_env_get(
+    State(state): State<AppState>,
+    Extension(session): Extension<Session>,
+    AxumPath(name): AxumPath<String>,
+    Query(query): Query<RevealQuery>,
+) -> Response {
+    let path = match env_file_path(state.root(), &name) {
+        Ok(p) => p,
+        Err(err) => return error_page(error_status(&err), &err.to_string()),
+    };
+    let content = match read_env(&path) {
+        Ok(c) => c,
+        Err(err) => return error_page(error_status(&err), &err.to_string()),
+    };
+    let entries = parse_env(&content);
+
+    if let Some(key) = query.reveal.as_deref() {
+        if key.is_empty() || key.len() > 128 {
+            return (
+                StatusCode::BAD_REQUEST,
+                axum::Json(serde_json::json!({ "error": "invalid key" })),
+            )
+                .into_response();
+        }
+        let Some((_, value)) = entries.iter().find(|(k, _)| k == key) else {
+            return (
+                StatusCode::NOT_FOUND,
+                axum::Json(serde_json::json!({ "error": "key not found" })),
+            )
+                .into_response();
+        };
+        return axum::Json(serde_json::json!({ "key": key, "value": value })).into_response();
+    }
+
+    let rows: Vec<EnvRow> = entries
+        .iter()
+        .map(|(k, _)| EnvRow { key: k.clone() })
+        .collect();
+    // Raw panel lists keys only — secret values are never rendered into HTML.
+    let raw_keys = entries
+        .iter()
+        .map(|(k, _)| k.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let template = EnvEditorTemplate {
+        layout: layout(&session, "apps"),
+        app_name: name,
+        entries: rows,
+        raw: raw_keys,
+        error: None,
+        flash: None,
+    };
+    render(&template)
+}
+
+pub async fn app_env_put(
+    State(state): State<AppState>,
+    Extension(session): Extension<Session>,
+    AxumPath(name): AxumPath<String>,
+    Form(form): Form<HashMap<String, String>>,
+) -> Response {
+    let _guard = state.begin_mutation();
+    let lock = match try_lock(&state, "update environment") {
+        Ok(lock) => lock,
+        Err(err) => return fragment(error_status(&err), "alert error", &err.to_string()),
+    };
+    let result: Result<()> = (|| {
+        let path = env_file_path(state.root(), &name)?;
+        let existing = parse_env(&read_env(&path)?);
+        let mut updates: Vec<(String, String)> = Vec::new();
+        for (field, value) in &form {
+            if let Some(key) = field.strip_prefix("env:") {
+                if !value.is_empty() && value != "••••" {
+                    validate_env_entry(key, value)?;
+                    updates.push((key.to_string(), value.clone()));
+                }
+            }
+        }
+        let merged = merge_updates(existing, updates)?;
+        write_env(&path, &render_env(&merged))?;
+        Ok(())
+    })();
+    drop(lock);
+    match result {
+        Ok(()) => {
+            audit_ui(state.root(), &session, "env.update", &name, "ok");
+            fragment(StatusCode::OK, "alert ok", "Environment saved")
+        }
+        Err(err) => {
+            audit_ui(state.root(), &session, "env.update", &name, "failure");
+            fragment(error_status(&err), "alert error", &err.to_string())
+        }
+    }
+}
+
+
