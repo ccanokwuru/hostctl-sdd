@@ -161,9 +161,9 @@ create_user() {
 }
 
 configure_sysctl() {
-    log "Configuring sysctl for unprivileged port 80/443..."
+    log "Configuring sysctl for unprivileged ports 25/80/443..."
     cat > /etc/sysctl.d/99-hostctl.conf <<'EOF'
-net.ipv4.ip_unprivileged_port_start=80
+net.ipv4.ip_unprivileged_port_start=25
 EOF
     sysctl --system >/dev/null
     success "Sysctl configured"
@@ -212,6 +212,11 @@ configure_ufw() {
     ufw allow 80/tcp comment "HTTP"
     ufw allow 443/tcp comment "HTTPS"
     ufw allow 443/udp comment "HTTP/3"
+    ufw allow 25/tcp comment "SMTP (UwUMail)"
+    ufw allow 465/tcp comment "SMTPS (UwUMail)"
+    ufw allow 587/tcp comment "Submission (UwUMail)"
+    ufw allow 993/tcp comment "IMAPS (UwUMail)"
+    ufw allow 4190/tcp comment "ManageSieve (UwUMail)"
 
     # Database and UI ports are never exposed externally (CONST-12, CONST-14)
     ufw deny 5432 comment "PostgreSQL"
@@ -339,7 +344,9 @@ verify_installation() {
     local required_dirs=(
         "@statics"
         "@web-services"
+        "@extensions"
         "@infrastructure/databases"
+        "@infrastructure/mail"
         "@networks"
         "@config"
         "@config/generated"
@@ -350,10 +357,12 @@ verify_installation() {
         "@data/mariadb"
         "@data/backups/postgres"
         "@data/backups/mariadb"
+        "@data/mail"
         "@runtime/locks"
         "@units/networks"
         "@units/volumes"
         "@units/services"
+        "@units/mail"
         "bin"
     )
     for dir in "${required_dirs[@]}"; do

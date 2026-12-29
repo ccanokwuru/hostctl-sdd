@@ -83,8 +83,27 @@ pub async fn status(State(state): State<AppState>, headers: HeaderMap) -> Respon
         let runtime = host.runtime.resolve();
         let metrics = collect_metrics(&runtime);
         let cards = crate::web::metrics::collect_health_cards(&root, &host);
-        let networks: Vec<String> = crate::discovery::DiscoveryManager::scan(&root)
-            .map(|d| d.networks.into_iter().map(|n| n.name).collect())
+        let mail_cards = crate::web::metrics::collect_mail_cards(&root);
+        let discovered = crate::discovery::DiscoveryManager::scan(&root).ok();
+        let networks: Vec<String> = discovered
+            .as_ref()
+            .map(|d| d.networks.iter().map(|n| n.name.clone()).collect())
+            .unwrap_or_default();
+        let extensions: Vec<serde_json::Value> = discovered
+            .as_ref()
+            .map(|d| {
+                d.extensions
+                    .iter()
+                    .map(|ext| {
+                        json!({
+                            "name": ext.name,
+                            "version": ext.version,
+                            "kind": ext.kind.as_str(),
+                            "enabled": ext.enabled,
+                        })
+                    })
+                    .collect()
+            })
             .unwrap_or_default();
         let databases: Vec<serde_json::Value> = crate::database::provision::list_inventory(&root)
             .map(|inv| {
@@ -127,6 +146,8 @@ pub async fn status(State(state): State<AppState>, headers: HeaderMap) -> Respon
             "metrics": metrics,
             "services": service_cards,
             "databases": to_cards(cards.1),
+            "mailServers": to_cards(mail_cards),
+            "extensions": extensions,
             "caddy": json!({
                 "name": cards.2.name,
                 "status": cards.2.status,

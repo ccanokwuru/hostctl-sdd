@@ -161,7 +161,9 @@ fn create_directory_structure(root: &Path) -> Result<()> {
         // Top-level resource directories
         ("@statics", DEFAULT_DIR_MODE),
         ("@web-services", DEFAULT_DIR_MODE),
+        ("@extensions", DEFAULT_DIR_MODE),
         ("@infrastructure/databases", DEFAULT_DIR_MODE),
+        ("@infrastructure/mail", DEFAULT_DIR_MODE),
         ("@networks", DEFAULT_DIR_MODE),
         // Config directories
         ("@config", DEFAULT_DIR_MODE),
@@ -174,12 +176,14 @@ fn create_directory_structure(root: &Path) -> Result<()> {
         ("@data/mariadb", DEFAULT_DIR_MODE),
         ("@data/backups/postgres", DEFAULT_DIR_MODE),
         ("@data/backups/mariadb", DEFAULT_DIR_MODE),
+        ("@data/mail", DEFAULT_DIR_MODE),
         // Runtime directories
         ("@runtime/locks", SECRET_DIR_MODE),
         // Native systemd unit staging directories
         ("@units/networks", DEFAULT_DIR_MODE),
         ("@units/volumes", DEFAULT_DIR_MODE),
         ("@units/services", DEFAULT_DIR_MODE),
+        ("@units/mail", DEFAULT_DIR_MODE),
         // Bin directory
         ("bin", DEFAULT_DIR_MODE),
     ];
@@ -258,9 +262,9 @@ fn doctor_cmd(args: DoctorArgs, global: crate::cli::GlobalFlags) -> Result<()> {
         check_systemd_linger(),
     ));
 
-    // 4. Unprivileged port 80
+    // 4. Unprivileged ports 25/80/443 (Caddy + UwUMail SMTP)
     checks.push(CheckResult::new(
-        "Unprivileged port 80 (net.ipv4.ip_unprivileged_port_start=80)",
+        "Unprivileged ports 25/80/443 (net.ipv4.ip_unprivileged_port_start <= 25)",
         check_unprivileged_port(),
     ));
 
@@ -284,7 +288,7 @@ fn doctor_cmd(args: DoctorArgs, global: crate::cli::GlobalFlags) -> Result<()> {
 
     // 8. UFW firewall rules
     checks.push(CheckResult::new(
-        "UFW firewall (80,443,22 allow; 5432,3306,9090 deny)",
+        "UFW firewall (22,80,443,25,465,587,993,4190 allow; 5432,3306,9090 deny)",
         check_ufw_rules(),
     ));
 
@@ -482,7 +486,7 @@ fn check_unprivileged_port() -> Result<(bool, Option<String>)> {
             let output_str = String::from_utf8_lossy(&out.stdout);
             if let Some(value_str) = output_str.split('=').nth(1) {
                 let value = value_str.trim().parse::<u32>().unwrap_or(1024);
-                let passed = value <= 80;
+                let passed = value <= 25;
                 return Ok((
                     passed,
                     Some(format!("net.ipv4.ip_unprivileged_port_start = {}", value)),
@@ -616,13 +620,28 @@ fn check_ufw_rules() -> Result<(bool, Option<String>)> {
             let has_22 = output_str.contains("22") && output_str.contains("ALLOW");
             let has_80 = output_str.contains("80") && output_str.contains("ALLOW");
             let has_443 = output_str.contains("443") && output_str.contains("ALLOW");
+            let has_25 = output_str.contains("25") && output_str.contains("ALLOW");
+            let has_465 = output_str.contains("465") && output_str.contains("ALLOW");
+            let has_587 = output_str.contains("587") && output_str.contains("ALLOW");
+            let has_993 = output_str.contains("993") && output_str.contains("ALLOW");
+            let has_4190 = output_str.contains("4190") && output_str.contains("ALLOW");
 
             // Check denied ports
             let deny_5432 = output_str.contains("5432") && output_str.contains("DENY");
             let deny_3306 = output_str.contains("3306") && output_str.contains("DENY");
             let deny_9090 = output_str.contains("9090") && output_str.contains("DENY");
 
-            let passed = has_22 && has_80 && has_443 && deny_5432 && deny_3306 && deny_9090;
+            let passed = has_22
+                && has_80
+                && has_443
+                && has_25
+                && has_465
+                && has_587
+                && has_993
+                && has_4190
+                && deny_5432
+                && deny_3306
+                && deny_9090;
 
             let mut details = Vec::new();
             if has_22 {
@@ -633,6 +652,21 @@ fn check_ufw_rules() -> Result<(bool, Option<String>)> {
             }
             if has_443 {
                 details.push("443/tcp ALLOW");
+            }
+            if has_25 {
+                details.push("25/tcp ALLOW");
+            }
+            if has_465 {
+                details.push("465/tcp ALLOW");
+            }
+            if has_587 {
+                details.push("587/tcp ALLOW");
+            }
+            if has_993 {
+                details.push("993/tcp ALLOW");
+            }
+            if has_4190 {
+                details.push("4190/tcp ALLOW");
             }
             if deny_5432 {
                 details.push("5432 DENY");
@@ -673,15 +707,17 @@ fn sync_cmd(args: SyncArgs, global: crate::cli::GlobalFlags) -> Result<()> {
                     "databases": discovered.databases.len(),
                     "statics": discovered.statics.len(),
                     "services": discovered.services.len(),
+                    "mailServers": discovered.mail_servers.len(),
                 }))?
             );
         } else {
             println!(
-                "DRY RUN: would reconcile {} network(s), {} database engine(s), {} static app(s), {} service(s)",
+                "DRY RUN: would reconcile {} network(s), {} database engine(s), {} static app(s), {} service(s), {} mail server(s)",
                 discovered.networks.len(),
                 discovered.databases.len(),
                 discovered.statics.len(),
-                discovered.services.len()
+                discovered.services.len(),
+                discovered.mail_servers.len()
             );
         }
         return Ok(());
@@ -698,8 +734,8 @@ fn sync_cmd(args: SyncArgs, global: crate::cli::GlobalFlags) -> Result<()> {
         println!("{}", serde_json::to_string_pretty(&summary)?);
     } else {
         println!(
-            "Synced: {} network(s), {} database engine(s), {} static app(s), {} service(s)",
-            summary.networks, summary.databases, summary.statics, summary.services
+            "Synced: {} network(s), {} database engine(s), {} static app(s), {} service(s), {} mail server(s)",
+            summary.networks, summary.databases, summary.statics, summary.services, summary.mail_servers
         );
         if summary.caddy_reloaded {
             println!("Routes validated and Caddy reloaded.");

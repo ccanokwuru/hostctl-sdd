@@ -12,16 +12,17 @@
 2. **OCI Runtime Backend**: rootless Podman >= 4.9 (default) or rootless Docker >= 20.10, selected in `@config/host.json` via `runtime.kind` (optional `runtime.binary` override).
 3. **Packages**: `uidmap`, `ca-certificates`, `curl`, `openssl`, `ufw`, plus the selected runtime packages ? Podman (`podman`, `slirp4netns`, `fuse-overlayfs`) or Docker (`docker-ce`, `docker-ce-cli`, `docker-ce-rootless-extras`). NO `nodejs`, `npm`, `pnpm`.
 4. **Systemd Linger**: `sudo loginctl enable-linger deploy` (so rootless containers & `hostctl-ui.socket` survive logout and start on boot).
-5. **Unprivileged Ports for Rootless Caddy**:
+5. **Unprivileged Ports for Rootless Caddy & Mail**:
    - Write `/etc/sysctl.d/99-hostctl.conf`:
-     `net.ipv4.ip_unprivileged_port_start=80`
-   - Apply via `sudo sysctl --system`.
+     `net.ipv4.ip_unprivileged_port_start=25`
+   - Apply via `sudo sysctl --system`. This covers Caddy `80/443` and UwUMail SMTP `25` (`SPEC-12.R13`).
 6. **Emergency Swap (1–2 GB)**:
    - Create `/swapfile` (1G or 2G depending on disk), `chmod 600`, `mkswap`, `swapon`, `/etc/fstab` entry, and `vm.swappiness=10`.
 7. **Journald Disk Cap**:
    - `/etc/systemd/journald.conf.d/hostctl.conf`: `SystemMaxUse=100M`, `MaxRetentionSec=14day`.
 8. **Firewall (UFW)**:
-   - Allow `22/tcp` (or custom SSH port), `80/tcp`, `443/tcp`, `443/udp` (HTTP/3). Deny `5432`, `3306`, `9090` externally.
+   - Allow `22/tcp` (or custom SSH port), `80/tcp`, `443/tcp`, `443/udp` (HTTP/3), and mail ports `25/tcp`, `465/tcp`, `587/tcp`, `993/tcp`, `4190/tcp` for UwUMail (`SPEC-12`). Deny `5432`, `3306`, `9090` externally.
+   - Providers may block TCP 25 by default; open `25/465/587/993` (and outbound 25) in the provider firewall and configure PTR/rDNS and DNS records per `SPEC-12.R14`.
 
 ---
 

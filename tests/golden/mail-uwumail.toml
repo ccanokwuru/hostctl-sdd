@@ -1,0 +1,19 @@
+hostname = "mail.example.com"
+data_dir = "/data"
+
+[listen]
+smtp = "[::]:25"
+submission = "[::]:587"
+submissions = "[::]:465"
+imaps = "[::]:993"
+managesieve = "[::]:4190"
+http = ""
+https = ""
+proxy = "[::]:8080"
+
+[tls]
+mode = "acme"
+acme_email = "admin@example.com"
+
+[http]
+trusted_proxies = []

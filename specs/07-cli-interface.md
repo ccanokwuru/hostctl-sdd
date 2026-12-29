@@ -44,6 +44,10 @@ Available on all subcommands:
 | | `hostctl db backup <postgres\|mariadb>` | Run compressed backup + retention prune + external hook. |
 | | `hostctl db restore <engine> <file> --yes --confirm <engine>` | Take safety snapshot and restore backup. |
 | | `hostctl db drop <app> --engine <engine> --yes --confirm <app>` | Drop app database and role. |
+| **Mail** | `hostctl mail install <name> --hostname <fqdn> --domain <domain>... [--image <ref>] [--tls-mode acme\|self-signed] [--no-managesieve] [--trusted-proxy <ip\|cidr>]...` | Install/start a first-class UwUMail server workload (`SPEC-12`); `--dry-run` mutates nothing. |
+| | `hostctl mail list` | List discovered mail server manifests. |
+| **Extensions** | `hostctl ext list` | List discovered declarative extension templates (`SPEC-13`). |
+| | `hostctl ext apply <extension> <name> [--domain <domain>]... [--image <ref>]` | Validate and materialize an ordinary `@web-services/<name>/app.json` from an enabled service-template extension; `--dry-run` mutates nothing. |
 | **Routing** | `hostctl routes show` | Print compiled `routes.caddy` (or diff against active). |
 | | `hostctl routes validate` | Compile to temp file and run `caddy validate`. |
 | | `hostctl routes reload` | Compile, validate, swap atomically, and reload Caddy. |

@@ -5,7 +5,7 @@
   "description": "Derived reconciled index generated at @runtime/registry.json",
   "type": "object",
   "additionalProperties": false,
-  "required": ["schemaVersion", "generatedAt", "networks", "statics", "services", "databases"],
+  "required": ["schemaVersion", "generatedAt", "networks", "statics", "services", "databases", "mailServers", "extensions"],
   "properties": {
     "schemaVersion": { "type": "integer", "const": 1 },
     "generatedAt": { "type": "string", "format": "date-time" },
@@ -62,6 +62,38 @@
           "enabled": { "type": "boolean" },
           "network": { "type": "string" },
           "provisionedDbs": { "type": "array", "items": { "type": "string" } }
+        }
+      }
+    },
+    "mailServers": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "engine", "hostname", "domains", "image", "networks", "proxyPort", "enabled"],
+        "properties": {
+          "name": { "type": "string" },
+          "engine": { "type": "string", "enum": ["uwumail"] },
+          "hostname": { "type": "string" },
+          "domains": { "type": "array", "items": { "type": "string" } },
+          "image": { "type": "string" },
+          "networks": { "type": "array", "items": { "type": "string" } },
+          "proxyPort": { "type": "integer", "minimum": 1, "maximum": 65535 },
+          "enabled": { "type": "boolean" }
+        }
+      }
+    },
+    "extensions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "version", "kind", "enabled"],
+        "properties": {
+          "name": { "type": "string" },
+          "version": { "type": "string" },
+          "kind": { "type": "string", "enum": ["service-template"] },
+          "enabled": { "type": "boolean" }
         }
       }
     }

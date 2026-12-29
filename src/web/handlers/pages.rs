@@ -32,7 +32,7 @@ use crate::web::handlers::{
     audit_ui, csrf_valid, error_page, error_status, form_bool, fragment, layout, redirect_flash,
     render, render_status, split_csv, try_lock, FlashQuery,
 };
-use crate::web::metrics::{collect_health_cards, collect_metrics};
+use crate::web::metrics::{collect_health_cards, collect_mail_cards, collect_metrics};
 use crate::web::state::AppState;
 use crate::web::sync::sync_root;
 use crate::web::templates::{
@@ -314,19 +314,27 @@ pub async fn dashboard(
 ) -> Response {
     let root = state.root().to_path_buf();
     let host = load_host_config(&root).unwrap_or_default();
-    let (metrics, cards) = tokio::task::spawn_blocking(move || {
+    let (metrics, cards, mail_servers) = tokio::task::spawn_blocking(move || {
         let runtime = host.runtime.resolve();
         let metrics = collect_metrics(&runtime);
         let cards = collect_health_cards(&root, &host);
-        (metrics, cards)
+        let mail_servers = collect_mail_cards(&root);
+        (metrics, cards, mail_servers)
     })
     .await
-    .unwrap_or_else(|_| (Default::default(), (Vec::new(), Vec::new(), Default::default())));
+    .unwrap_or_else(|_| {
+        (
+            Default::default(),
+            (Vec::new(), Vec::new(), Default::default()),
+            Vec::new(),
+        )
+    });
     let template = DashboardTemplate {
         layout: layout(&session, "dashboard"),
         metrics,
         services: cards.0,
         databases: cards.1,
+        mail_servers,
         caddy: cards.2,
         error: None,
     };

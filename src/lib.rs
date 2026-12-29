@@ -8,6 +8,8 @@ pub mod core;
 pub mod database;
 pub mod deploy;
 pub mod discovery;
+pub mod extensions;
+pub mod mail;
 pub mod manifest;
 pub mod networking;
 pub mod reconcile;

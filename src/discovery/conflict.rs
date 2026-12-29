@@ -21,6 +21,7 @@ pub fn validate_conflicts(
     validate_subpath_references(discovered)?;
     validate_database_references(discovered)?;
     validate_host_ports(discovered, ports)?;
+    validate_mail_ports(discovered)?;
     Ok(())
 }
 
@@ -40,6 +41,12 @@ fn validate_unique_names(discovered: &DiscoveredManifests) -> Result<()> {
             .entry(svc.base.name.as_str())
             .or_default()
             .push(("service", svc.base.enabled));
+    }
+    for mail in &discovered.mail_servers {
+        names
+            .entry(mail.base.name.as_str())
+            .or_default()
+            .push(("mail", mail.base.enabled));
     }
 
     for (name, owners) in names {
@@ -79,6 +86,16 @@ fn validate_unique_domains(discovered: &DiscoveredManifests) -> Result<()> {
             if local.insert(key) {
                 register_domain(&mut owners, domain, &owner)?;
             }
+        }
+    }
+
+    for mail in &discovered.mail_servers {
+        if !mail.base.enabled {
+            continue;
+        }
+        let owner = format!("mail '{}'", mail.base.name);
+        for hostname in mail.route_hostnames() {
+            register_domain(&mut owners, &hostname, &owner)?;
         }
     }
 
@@ -134,6 +151,26 @@ fn validate_network_references(discovered: &DiscoveredManifests) -> Result<()> {
                 return Err(HostctlError::validation(format!(
                     "Service '{}' references disabled network '{}' (SPEC-02.R6)",
                     svc.base.name, attachment.name
+                )));
+            }
+        }
+    }
+
+    for mail in &discovered.mail_servers {
+        if !mail.base.enabled {
+            continue;
+        }
+        for network_name in &mail.networks {
+            let Some(network) = networks.get(network_name.as_str()) else {
+                return Err(HostctlError::validation(format!(
+                    "Mail server '{}' references unknown network '{}' (SPEC-02.R6)",
+                    mail.base.name, network_name
+                )));
+            };
+            if !network.enabled {
+                return Err(HostctlError::validation(format!(
+                    "Mail server '{}' references disabled network '{}' (SPEC-02.R6)",
+                    mail.base.name, network_name
                 )));
             }
         }
@@ -279,6 +316,23 @@ fn validate_host_ports(
                 names.join(", ")
             )));
         }
+    }
+    Ok(())
+}
+
+/// SPEC-02.R10: fixed mail host ports allow at most one enabled mail server.
+fn validate_mail_ports(discovered: &DiscoveredManifests) -> Result<()> {
+    let enabled: Vec<&str> = discovered
+        .mail_servers
+        .iter()
+        .filter(|m| m.base.enabled)
+        .map(|m| m.base.name.as_str())
+        .collect();
+    if enabled.len() > 1 {
+        return Err(HostctlError::validation(format!(
+            "Only one enabled mail server is allowed per host because fixed mail ports (25, 465, 587, 993, 4190) would collide: {} (SPEC-02.R10)",
+            enabled.join(", ")
+        )));
     }
     Ok(())
 }

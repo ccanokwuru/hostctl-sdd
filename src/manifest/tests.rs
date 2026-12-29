@@ -28,6 +28,8 @@ const HOST_SCHEMA: &str = include_str!("../../schemas/host.schema.json");
 const STATIC_SCHEMA: &str = include_str!("../../schemas/static-app.schema.json");
 const SERVICE_SCHEMA: &str = include_str!("../../schemas/web-service.schema.json");
 const DATABASE_SCHEMA: &str = include_str!("../../schemas/database.schema.json");
+const MAIL_SCHEMA: &str = include_str!("../../schemas/mail-server.schema.json");
+const EXTENSION_SCHEMA: &str = include_str!("../../schemas/extension.schema.json");
 const NETWORK_SCHEMA: &str = include_str!("../../schemas/network.schema.json");
 const PORTS_SCHEMA: &str = include_str!("../../schemas/ports.schema.json");
 const REGISTRY_SCHEMA: &str = include_str!("../../schemas/registry.schema.json");
@@ -107,6 +109,53 @@ fn database_sample() -> Value {
             "scheduleCron": "0 2 * * *",
             "retentionDays": 7,
             "externalHook": null
+        }
+    })
+}
+
+fn mail_sample() -> Value {
+    json!({
+        "schemaVersion": 1,
+        "name": "mail",
+        "type": "mail",
+        "engine": "uwumail",
+        "enabled": true,
+        "hostname": "mail.example.com",
+        "domains": ["example.com", "example.org"],
+        "image": "ghcr.io/minifyx/uwumail-server:latest",
+        "proxyPort": 8080,
+        "networks": ["public-web"],
+        "resources": { "memory": "512m", "cpus": 0.5 },
+        "managesieve": true,
+        "tlsMode": "acme",
+        "trustedProxies": ["127.0.0.1", "10.0.0.0/8"],
+        "envFile": "deployment.env"
+    })
+}
+
+fn extension_sample() -> Value {
+    json!({
+        "schemaVersion": 1,
+        "name": "uptime-kuma",
+        "version": "1.0.0",
+        "description": "Uptime Kuma monitoring template",
+        "enabled": true,
+        "kind": "service-template",
+        "service": {
+            "image": "docker.io/louislam/uptime-kuma:1",
+            "internalPort": 3001,
+            "protocol": "http",
+            "websocket": true,
+            "compression": true,
+            "networks": ["public-web"],
+            "health": {
+                "path": "/",
+                "intervalSecs": 30,
+                "timeoutSecs": 5,
+                "startupTimeoutSecs": 90
+            },
+            "resources": { "memory": "192m", "cpus": 0.5 },
+            "envFile": "deployment.env"
         }
     })
 }
@@ -406,6 +455,145 @@ fn test_network_and_ports_schema_parity() {
     bad_ports.range_start = 32000;
     bad_ports.range_end = 31000;
     assert_eq!(bad_ports.validate().unwrap_err().exit_code(), 2);
+}
+
+#[test]
+fn test_mail_manifest_schema_parity() {
+    let sample = mail_sample();
+    assert_schema_valid(MAIL_SCHEMA, &sample);
+    let manifest: MailServerManifest = serde_json::from_value(sample).unwrap();
+    assert!(manifest.validate_syntax().is_ok());
+    assert_schema_valid(MAIL_SCHEMA, &serde_json::to_value(&manifest).unwrap());
+    assert_eq!(manifest.memory(), "512m");
+    assert_eq!(manifest.cpus(), 0.5);
+    assert_eq!(
+        manifest.route_hostnames(),
+        vec![
+            "autoconfig.example.com",
+            "autoconfig.example.org",
+            "autodiscover.example.com",
+            "autodiscover.example.org",
+            "mail.example.com",
+            "mta-sts.example.com",
+            "mta-sts.example.org"
+        ]
+    );
+
+    // Defaults apply when optional fields are omitted.
+    let minimal = json!({
+        "schemaVersion": 1,
+        "name": "mail",
+        "type": "mail",
+        "engine": "uwumail",
+        "enabled": true,
+        "hostname": "mail.example.com",
+        "domains": ["example.com"]
+    });
+    let parsed: MailServerManifest = serde_json::from_value(minimal).unwrap();
+    assert!(parsed.validate_syntax().is_ok());
+    assert_eq!(parsed.proxy_port, 8080);
+    assert_eq!(parsed.networks, vec!["public-web"]);
+    assert_eq!(parsed.memory(), "512m");
+    assert_eq!(parsed.cpus(), 0.5);
+    assert!(parsed.managesieve);
+    assert_eq!(parsed.tls_mode, MailTlsMode::Acme);
+    assert_eq!(parsed.env_file, "deployment.env");
+
+    // Hostname cannot also be a hosted domain.
+    let mut bad = mail_sample();
+    bad["domains"] = json!(["mail.example.com"]);
+    let parsed: MailServerManifest = serde_json::from_value(bad).unwrap();
+    assert_eq!(parsed.validate_syntax().unwrap_err().exit_code(), 2);
+
+    // At least one domain, no duplicates.
+    let mut bad = mail_sample();
+    bad["domains"] = json!([]);
+    let parsed: MailServerManifest = serde_json::from_value(bad).unwrap();
+    assert_eq!(parsed.validate_syntax().unwrap_err().exit_code(), 2);
+
+    let mut bad = mail_sample();
+    bad["domains"] = json!(["example.com", "example.com"]);
+    let parsed: MailServerManifest = serde_json::from_value(bad).unwrap();
+    assert_eq!(parsed.validate_syntax().unwrap_err().exit_code(), 2);
+
+    // Fixed mail ports cannot be used as proxyPort.
+    for port in [25, 465, 587, 993, 4190] {
+        let mut bad = mail_sample();
+        bad["proxyPort"] = json!(port);
+        assert!(!compile(MAIL_SCHEMA).is_valid(&bad));
+        let parsed: MailServerManifest = serde_json::from_value(bad).unwrap();
+        assert_eq!(parsed.validate_syntax().unwrap_err().exit_code(), 2);
+    }
+
+    // trustedProxies must be IP/CIDR, never hostnames.
+    let mut bad = mail_sample();
+    bad["trustedProxies"] = json!(["proxy.example.com"]);
+    let parsed: MailServerManifest = serde_json::from_value(bad).unwrap();
+    assert_eq!(parsed.validate_syntax().unwrap_err().exit_code(), 2);
+
+    // envFile traversal rejected.
+    let mut bad = mail_sample();
+    bad["envFile"] = json!("../secret.env");
+    let parsed: MailServerManifest = serde_json::from_value(bad).unwrap();
+    assert_eq!(parsed.validate_syntax().unwrap_err().exit_code(), 2);
+}
+
+#[test]
+fn test_extension_manifest_schema_parity() {
+    let sample = extension_sample();
+    assert_schema_valid(EXTENSION_SCHEMA, &sample);
+    let manifest: ExtensionManifest = serde_json::from_value(sample).unwrap();
+    assert!(manifest.validate_syntax().is_ok());
+    assert_schema_valid(EXTENSION_SCHEMA, &serde_json::to_value(&manifest).unwrap());
+
+    // Minimal manifest picks documented defaults.
+    let minimal = json!({
+        "schemaVersion": 1,
+        "name": "minimal",
+        "version": "0.1.0",
+        "kind": "service-template",
+        "service": {
+            "image": "docker.io/example/minimal:1",
+            "internalPort": 3000
+        }
+    });
+    let manifest: ExtensionManifest = serde_json::from_value(minimal).unwrap();
+    assert!(manifest.validate_syntax().is_ok());
+    assert_eq!(manifest.service.networks.len(), 1);
+    assert_eq!(manifest.service.networks[0], "public-web");
+    assert_eq!(manifest.service.protocol, "http");
+    assert!(manifest.service.compression);
+    assert!(!manifest.service.websocket);
+
+    // Only the service-template kind and http protocol are supported.
+    let mut bad = extension_sample();
+    bad["kind"] = json!("raw-caddy");
+    assert!(!compile(EXTENSION_SCHEMA).is_valid(&bad));
+
+    let mut bad = extension_sample();
+    bad["name"] = json!("Bad_Name");
+    assert!(!compile(EXTENSION_SCHEMA).is_valid(&bad));
+
+    let mut bad = extension_sample();
+    bad["version"] = json!("not a version");
+    assert!(!compile(EXTENSION_SCHEMA).is_valid(&bad));
+
+    // No arbitrary runtime commands, mounts, or Caddy snippets are expressible.
+    let mut bad = extension_sample();
+    bad["service"]["command"] = json!(["/bin/sh", "-c", "id"]);
+    assert!(!compile(EXTENSION_SCHEMA).is_valid(&bad));
+
+    let mut bad = extension_sample();
+    bad["service"]["internalPort"] = json!(0);
+    assert!(!compile(EXTENSION_SCHEMA).is_valid(&bad));
+
+    let mut bad = extension_sample();
+    bad["service"]["networks"] = json!([]);
+    assert!(!compile(EXTENSION_SCHEMA).is_valid(&bad));
+
+    let mut bad = extension_sample();
+    bad["service"]["headers"] = json!({ "X-Test": "bad{value}" });
+    assert!(!compile(EXTENSION_SCHEMA).is_valid(&bad));
 }
 
 #[test]
