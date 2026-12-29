@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use crate::core::config::{load_host_config, resolve_hostctl_root, HostConfig};
 use crate::core::errors::{HostctlError, Result};
-use crate::core::lock::{acquire_exclusive_lock, acquire_shared_lock, LockGuard, LockType, DEFAULT_LOCK_TIMEOUT_SECS};
+use crate::core::lock::{acquire_exclusive_lock, acquire_shared_lock, LockGuard};
 use crate::runtime::Runtime;
 
 /// Shared context for hostctl operations

@@ -471,7 +471,6 @@ pub fn copy_source_dir(src_dir: &Path, dest_dir: &Path) -> Result<()> {
 mod tests {
     use super::*;
     use std::io::Cursor;
-    use std::io::Write as _;
 
     use flate2::write::GzEncoder;
     use flate2::Compression;

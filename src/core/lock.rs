@@ -190,8 +190,6 @@ impl LockManager {
 mod tests {
     use super::*;
     use tempfile::TempDir;
-    use std::thread;
-    use std::time::Duration;
 
     #[test]
     fn test_acquire_exclusive_lock() {

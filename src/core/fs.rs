@@ -123,6 +123,9 @@ pub fn ensure_dir(path: &Path, mode: u32) -> Result<()> {
         ))
     })?;
 
+    #[cfg(not(unix))]
+    let _ = mode;
+
     // Set permissions (best effort, may be affected by umask)
     #[cfg(unix)]
     {

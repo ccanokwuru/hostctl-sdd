@@ -1,6 +1,6 @@
 //! Network management commands
 
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, Subcommand};
 use crate::core::errors::{HostctlError, Result};
 
 /// Network management commands
@@ -99,7 +99,7 @@ impl NetworksCmd {
 }
 
 fn create_cmd(args: CreateArgs, global: crate::cli::GlobalFlags) -> Result<()> {
-    let ctx = crate::core::context::HostContext::new(
+    let _ctx = crate::core::context::HostContext::new(
         global.root.as_deref(),
         global.lock_timeout,
     )?;
@@ -113,7 +113,7 @@ fn create_cmd(args: CreateArgs, global: crate::cli::GlobalFlags) -> Result<()> {
     ))
 }
 
-fn list_cmd(args: ListArgs, global: crate::cli::GlobalFlags) -> Result<()> {
+fn list_cmd(_args: ListArgs, global: crate::cli::GlobalFlags) -> Result<()> {
     let ctx = crate::core::context::HostContext::new_readonly(
         global.root.as_deref(),
         global.lock_timeout,
@@ -129,7 +129,7 @@ fn list_cmd(args: ListArgs, global: crate::cli::GlobalFlags) -> Result<()> {
 }
 
 fn inspect_cmd(args: InspectArgs, global: crate::cli::GlobalFlags) -> Result<()> {
-    let ctx = crate::core::context::HostContext::new_readonly(
+    let _ctx = crate::core::context::HostContext::new_readonly(
         global.root.as_deref(),
         global.lock_timeout,
     )?;
@@ -144,7 +144,7 @@ fn inspect_cmd(args: InspectArgs, global: crate::cli::GlobalFlags) -> Result<()>
 }
 
 fn sync_cmd(args: SyncArgs, global: crate::cli::GlobalFlags) -> Result<()> {
-    let ctx = crate::core::context::HostContext::new(
+    let _ctx = crate::core::context::HostContext::new(
         global.root.as_deref(),
         global.lock_timeout,
     )?;
@@ -177,7 +177,7 @@ fn remove_cmd(args: RemoveArgs, global: crate::cli::GlobalFlags) -> Result<()> {
         }
     }
 
-    let ctx = crate::core::context::HostContext::new(
+    let _ctx = crate::core::context::HostContext::new(
         global.root.as_deref(),
         global.lock_timeout,
     )?;

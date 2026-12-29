@@ -16,7 +16,7 @@ use crate::core::errors::{HostctlError, Result};
 use crate::core::fs::{atomic_symlink, ensure_dir_default, remove_dir_all, write_atomic};
 use crate::manifest::{validate_name, StaticAppManifest};
 
-use super::archive::{self, copy_source_dir, extract_archive};
+use super::archive::{copy_source_dir, extract_archive};
 
 const CURRENT_LINK: &str = "current";
 const CURRENT_MARKER: &str = ".hostctl-current";

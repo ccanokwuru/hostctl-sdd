@@ -11,7 +11,6 @@
 //! - 7: Caddy reload failed (Caddy validation or reload failed)
 //! - 8: Confirmation required (destructive command without --yes --confirm)
 
-use std::fmt;
 use thiserror::Error;
 
 /// Main error type for hostctl operations

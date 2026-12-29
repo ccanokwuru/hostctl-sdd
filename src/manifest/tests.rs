@@ -1,15 +1,15 @@
 //! Phase 1 manifest validation and JSON Schema parity tests.
 
-use jsonschema::JSONSchema;
+use jsonschema::Validator;
 use serde_json::{json, Value};
 
 use super::*;
 use crate::core::config::HostConfig;
 use crate::networking::ports::PortAllocations;
 
-fn compile(schema_str: &str) -> JSONSchema {
+fn compile(schema_str: &str) -> Validator {
     let schema: Value = serde_json::from_str(schema_str).unwrap();
-    JSONSchema::compile(&schema).unwrap()
+    Validator::new(&schema).unwrap()
 }
 
 fn assert_schema_valid(schema_str: &str, instance: &Value) {
