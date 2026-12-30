@@ -69,6 +69,12 @@ ssh deploy@your-vps
 sudo install -m 0755 /tmp/hostctl /usr/local/bin/hostctl
 ```
 
+From a repository checkout, install the CLI man page (view it with `man hostctl`):
+
+```sh
+sudo install -Dm644 man/hostctl.1 /usr/local/share/man/man1/hostctl.1
+```
+
 The release profile uses `opt-level = "z"`, LTO, and symbol stripping. The architecture target is a
 stripped binary at or below **15 MB**.
 

@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="website/public/logo.svg" alt="hostctl logo" width="84" height="84" />
+</p>
+
 # `hostctl` — Lightweight VPS Management for Resource-Constrained Servers
 
 **`hostctl`** is a single-binary Rust tool that gives you a CLI and web dashboard to manage applications on a minimal Linux VPS (1 vCPU · 1 GB RAM · 25 GB SSD), with rootless Podman by default or rootless Docker. Think of it as a lightweight, self-hosted alternative to cloud PaaS platforms — built for bare metal VPS servers that can't afford Kubernetes or heavyweight containers.

@@ -408,6 +408,15 @@ async fn unauthenticated_requests_redirect_or_401_and_headers_are_strict() {
     );
     assert!(!body_bytes(resp).await.is_empty());
 
+    let resp = h.send(get_request(&urls.logo, &[])).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(
+        resp.headers().get(header::CONTENT_TYPE).unwrap(),
+        "image/svg+xml"
+    );
+    let logo = body_string(resp).await;
+    assert!(logo.contains("<svg"));
+
     let resp = h
         .send(get_request("/assets/0000000000000000/app.css", &[]))
         .await;

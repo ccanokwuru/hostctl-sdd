@@ -3,6 +3,10 @@ title: hostctl documentation
 description: Learn how to install, operate, and extend hostctl — a single-binary, manifest-driven platform for 1 GB Linux VPSs.
 ---
 
+<p align="center">
+  <img src="/logo.svg" alt="hostctl logo" width="72" height="72" />
+</p>
+
 **hostctl** is a single Rust binary that manages containerized workloads on a resource-constrained
 Linux VPS (target: **1 vCPU · 1 GB RAM · 25 GB SSD**). It combines a CLI and a socket-activated web
 UI with a small set of strict guarantees:

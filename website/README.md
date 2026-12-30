@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="public/logo.svg" alt="hostctl logo" width="84" height="84" />
+</p>
+
 # hostctl website
 
 Documentation, landing page, and blog for `hostctl`, built with
@@ -25,6 +29,7 @@ pnpm check            # astro check (TypeScript + Astro diagnostics)
 pnpm build            # production build to dist/
 pnpm preview          # serve the production build locally
 pnpm og               # regenerate public/og.png (1200x630) via sharp
+pnpm icons            # regenerate PNG app icons from src/assets/logo.svg
 ```
 
 ## Content guidelines
@@ -47,7 +52,7 @@ pnpm og               # regenerate public/og.png (1200x630) via sharp
 website/
 ├── astro.config.mjs         # Astro + Starlight config and sidebar
 ├── scripts/generate-og.mjs  # renders public/og.png from an SVG via sharp
-├── public/                  # static files (favicon, generated og.png)
+├── public/                  # static files (logo, icons, manifest, generated og.png)
 └── src/
     ├── consts.ts            # site URL, GitHub link, title, description, version label
     ├── content.config.ts    # docs + blog collections
@@ -64,13 +69,11 @@ website/
 - Background: deep navy `#070b14`
 - Accents: mint `#5ee6b0`, cyan `#63c5ff`
 - Fonts: Manrope (variable) and JetBrains Mono (variable) via `@fontsource-variable/*`
-- Docs theme: dark by default
+- Logo: `src/assets/logo.svg` (also copied to `public/logo.svg` for metadata and README use)
+- Theme: dark by default, follows the system preference until toggled; the landing/blog toggle and
+  Starlight theme switcher share the `starlight-theme` localStorage key
 
 ## Open Graph image
 
 `public/og.png` is committed and referenced by `src/consts.ts` (`ogImage: '/og.png'`). After
 changing the tagline or branding, run `pnpm og` to regenerate it.
-
-## All changes stay uncommitted
-
-Unless explicitly asked, do not commit or push site changes.

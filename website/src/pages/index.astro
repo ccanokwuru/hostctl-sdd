@@ -44,6 +44,7 @@ const softwareSchema = {
   description: SITE.description,
   url: SITE.url,
   codeRepository: SITE.github,
+  image: new URL('/og.png', SITE.url).href,
   softwareVersion: '0.1.0',
   programmingLanguage: 'Rust',
   license: 'https://opensource.org/license/mit',
@@ -74,6 +75,7 @@ const websiteSchema = {
     '@type': 'Organization',
     name: 'hostctl contributors',
     url: SITE.github,
+    logo: { '@type': 'ImageObject', url: new URL('/logo.svg', SITE.url).href },
   },
 };
 

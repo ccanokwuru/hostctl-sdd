@@ -20,6 +20,7 @@ const jsonLd = {
     '@type': 'Organization',
     name: 'hostctl contributors',
     url: SITE.github,
+    logo: { '@type': 'ImageObject', url: new URL('/logo.svg', SITE.url).href },
   },
   blogPost: posts.map((post) => ({
     '@type': 'BlogPosting',

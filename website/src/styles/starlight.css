@@ -1,5 +1,5 @@
 /* ==========================================================================
-   hostctl docs — Starlight brand theme
+   hostctl docs — Starlight brand theme (dark + light)
    ========================================================================== */
 
 :root,
@@ -40,9 +40,91 @@
   --sl-color-red-low: rgba(255, 122, 122, 0.14);
   --sl-color-red: #ff7a7a;
   --sl-color-red-high: #ffd0d0;
+  --sl-color-purple-low: rgba(182, 156, 255, 0.14);
+  --sl-color-purple: #b69cff;
+  --sl-color-purple-high: #e4dbff;
   --sl-color-green-low: rgba(94, 230, 176, 0.14);
   --sl-color-green: #5ee6b0;
   --sl-color-green-high: #c6f8e5;
+
+  --hc-glow-mint: rgba(94, 230, 176, 0.055);
+  --hc-glow-sky: rgba(99, 197, 255, 0.045);
+  --hc-text: #cdd8e7;
+  --hc-heading: #f2f6fb;
+  --hc-link: #8ff3d0;
+  --hc-link-underline: rgba(143, 243, 208, 0.38);
+  --hc-code-text: #cfe9ff;
+  --hc-th-bg: rgba(255, 255, 255, 0.035);
+  --hc-row-alt: rgba(255, 255, 255, 0.018);
+  --hc-caution-text: #ffd08a;
+  --hc-caution-bg: rgba(255, 180, 84, 0.08);
+  --hc-note-text: #a9dcff;
+  --hc-note-bg: rgba(99, 197, 255, 0.075);
+  --hc-card-bg: rgba(255, 255, 255, 0.025);
+  --hc-card-hover-bg: rgba(94, 230, 176, 0.06);
+  --hc-card-hover-border: rgba(94, 230, 176, 0.4);
+}
+
+:root[data-theme='light'] {
+  --sl-color-accent-low: #d7f2e7;
+  --sl-color-accent: #0a7a5b;
+  --sl-color-accent-high: #06533e;
+
+  --sl-color-white: #0f172a;
+  --sl-color-gray-1: #1c2738;
+  --sl-color-gray-2: #334155;
+  --sl-color-gray-3: #56657a;
+  --sl-color-gray-4: #7c8a9e;
+  --sl-color-gray-5: #b3bfce;
+  --sl-color-gray-6: #e3e9f0;
+  --sl-color-gray-7: #f4f7fa;
+  --sl-color-black: #ffffff;
+
+  --sl-color-bg: #f7fafc;
+  --sl-color-bg-nav: rgba(247, 250, 252, 0.9);
+  --sl-color-bg-sidebar: #f2f6fa;
+  --sl-color-bg-inline-code: rgba(15, 23, 42, 0.06);
+  --sl-color-bg-accent: #0a7a5b;
+  --sl-color-text: #334155;
+  --sl-color-text-accent: #0a7a5b;
+  --sl-color-text-invert: #ffffff;
+  --sl-color-hairline-light: rgba(15, 23, 42, 0.14);
+  --sl-color-hairline: rgba(15, 23, 42, 0.1);
+  --sl-color-hairline-shade: rgba(15, 23, 42, 0.16);
+  --sl-color-backdrop-overlay: rgba(15, 23, 42, 0.45);
+
+  --sl-color-blue-low: rgba(14, 116, 144, 0.12);
+  --sl-color-blue: #0b6f96;
+  --sl-color-blue-high: #07506e;
+  --sl-color-orange-low: rgba(180, 83, 9, 0.1);
+  --sl-color-orange: #b45309;
+  --sl-color-orange-high: #7c3a06;
+  --sl-color-red-low: rgba(185, 28, 28, 0.1);
+  --sl-color-red: #b91c1c;
+  --sl-color-red-high: #7f1d1d;
+  --sl-color-purple-low: rgba(91, 70, 184, 0.1);
+  --sl-color-purple: #5b46b8;
+  --sl-color-purple-high: #3f2f8f;
+  --sl-color-green-low: rgba(10, 122, 91, 0.12);
+  --sl-color-green: #0a7a5b;
+  --sl-color-green-high: #06533e;
+
+  --hc-glow-mint: rgba(10, 122, 91, 0.06);
+  --hc-glow-sky: rgba(11, 111, 150, 0.05);
+  --hc-text: #2b3a4d;
+  --hc-heading: #0f172a;
+  --hc-link: #0a7a5b;
+  --hc-link-underline: rgba(10, 122, 91, 0.35);
+  --hc-code-text: #0c4a6e;
+  --hc-th-bg: rgba(15, 23, 42, 0.04);
+  --hc-row-alt: rgba(15, 23, 42, 0.02);
+  --hc-caution-text: #8a4b06;
+  --hc-caution-bg: rgba(180, 83, 9, 0.08);
+  --hc-note-text: #075985;
+  --hc-note-bg: rgba(14, 116, 144, 0.07);
+  --hc-card-bg: rgba(15, 23, 42, 0.025);
+  --hc-card-hover-bg: rgba(10, 122, 91, 0.06);
+  --hc-card-hover-border: rgba(10, 122, 91, 0.4);
 }
 
 :root {
@@ -60,8 +142,8 @@
 
 body {
   background:
-    radial-gradient(800px 400px at 85% -5%, rgba(94, 230, 176, 0.055), transparent 65%),
-    radial-gradient(700px 380px at 0% 5%, rgba(99, 197, 255, 0.045), transparent 60%),
+    radial-gradient(800px 400px at 85% -5%, var(--hc-glow-mint), transparent 65%),
+    radial-gradient(700px 380px at 0% 5%, var(--hc-glow-sky), transparent 60%),
     var(--sl-color-bg);
   -webkit-font-smoothing: antialiased;
 }
@@ -73,14 +155,14 @@ site-search button[data-open-modal] {
 /* Content typography */
 
 .sl-markdown-content {
-  color: #cdd8e7;
+  color: var(--hc-text);
 }
 
 .sl-markdown-content h1,
 .sl-markdown-content h2,
 .sl-markdown-content h3,
 .sl-markdown-content h4 {
-  color: #f2f6fb;
+  color: var(--hc-heading);
   letter-spacing: -0.025em;
 }
 
@@ -91,8 +173,8 @@ site-search button[data-open-modal] {
 }
 
 .sl-markdown-content a:not(.sl-badge):not(.card):not(.starlight-aside a) {
-  color: #8ff3d0;
-  text-decoration-color: rgba(143, 243, 208, 0.38);
+  color: var(--hc-link);
+  text-decoration-color: var(--hc-link-underline);
   text-underline-offset: 3px;
 }
 
@@ -104,7 +186,7 @@ site-search button[data-open-modal] {
   border: 1px solid var(--sl-color-hairline);
   border-radius: 5px;
   padding: 0.12em 0.38em;
-  color: #cfe9ff;
+  color: var(--hc-code-text);
   font-size: 0.86em;
 }
 
@@ -129,7 +211,7 @@ site-search button[data-open-modal] {
 }
 
 .sl-markdown-content th {
-  background: rgba(255, 255, 255, 0.035);
+  background: var(--hc-th-bg);
   color: var(--sl-color-white);
   font-family: var(--sl-font-mono);
   font-size: 0.68rem;
@@ -145,7 +227,7 @@ site-search button[data-open-modal] {
 }
 
 .sl-markdown-content tr:nth-child(even) td {
-  background: rgba(255, 255, 255, 0.018);
+  background: var(--hc-row-alt);
 }
 
 /* Asides */
@@ -156,15 +238,15 @@ site-search button[data-open-modal] {
 }
 
 .starlight-aside--caution {
-  --sl-color-asides-text-accent: #ffd08a;
-  --sl-color-asides-border: #ffb454;
-  background: rgba(255, 180, 84, 0.08);
+  --sl-color-asides-text-accent: var(--hc-caution-text);
+  --sl-color-asides-border: var(--sl-color-orange);
+  background: var(--hc-caution-bg);
 }
 
 .starlight-aside--note {
-  --sl-color-asides-text-accent: #a9dcff;
-  --sl-color-asides-border: #63c5ff;
-  background: rgba(99, 197, 255, 0.075);
+  --sl-color-asides-text-accent: var(--hc-note-text);
+  --sl-color-asides-border: var(--sl-color-blue);
+  background: var(--hc-note-bg);
 }
 
 /* Sidebar + header */
@@ -199,13 +281,13 @@ header.header {
 .pagination-links a {
   border-radius: 12px;
   border-color: var(--sl-color-hairline);
-  background: rgba(255, 255, 255, 0.025);
+  background: var(--hc-card-bg);
   transition: border-color 0.2s ease, background 0.2s ease;
 }
 
 .pagination-links a:hover {
-  border-color: rgba(94, 230, 176, 0.4);
-  background: rgba(94, 230, 176, 0.06);
+  border-color: var(--hc-card-hover-border);
+  background: var(--hc-card-hover-bg);
 }
 
 /* Right sidebar TOC */

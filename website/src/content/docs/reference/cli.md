@@ -6,6 +6,12 @@ description: Complete command tree, flags, defaults, exit codes, and preview stu
 The `hostctl` CLI is built with `clap`. All commands are grouped under top-level namespaces:
 `system`, `apps`, `networks`, `db`, `mail`, `ext`, `routes`, `ports`, `infra`, and `ui`.
 
+A troff man page lives at `man/hostctl.1` in the repository. Install it with:
+
+```sh
+sudo install -Dm644 man/hostctl.1 /usr/local/share/man/man1/hostctl.1
+```
+
 ## Global flags
 
 Global flags are accepted before or after any subcommand:

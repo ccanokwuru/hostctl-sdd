@@ -4,12 +4,16 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Sign in · hostctl</title>
+  <link rel="icon" type="image/svg+xml" href="{{ assets.logo }}">
   <link rel="stylesheet" href="{{ assets.css }}">
 </head>
 <body>
   <div class="login-wrap">
     <div class="panel">
-      <h1>hostctl</h1>
+      <h1 class="brand-heading">
+        <img class="brand-logo brand-logo-lg" src="{{ assets.logo }}" alt="" width="40" height="40">
+        <span>hostctl</span>
+      </h1>
       <p class="muted">Sign in to manage this VPS.</p>
       {% if let Some(err) = error %}
         <div class="alert error">{{ err }}</div>

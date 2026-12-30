@@ -4,6 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{% block title %}hostctl{% endblock %}</title>
+  <link rel="icon" type="image/svg+xml" href="{{ layout.assets.logo }}">
   <link rel="stylesheet" href="{{ layout.assets.css }}">
   <script src="{{ layout.assets.htmx }}" defer></script>
   <script src="{{ layout.assets.js }}" defer></script>
@@ -11,7 +12,10 @@
 </head>
 <body data-csrf="{{ layout.csrf }}">
   <header class="topbar">
-    <span class="brand">hostctl</span>
+    <a class="brand" href="/" aria-label="hostctl dashboard">
+      <img class="brand-logo" src="{{ layout.assets.logo }}" alt="" width="26" height="26">
+      <span>hostctl</span>
+    </a>
     <nav class="main-nav">
       <a href="/" class="{% if layout.active == "dashboard" %}active{% endif %}">Dashboard</a>
       <a href="/apps" class="{% if layout.active == "apps" %}active{% endif %}">Apps</a>
