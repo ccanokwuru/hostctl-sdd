@@ -18,6 +18,10 @@ const faqs = [
     a: 'Either, one runtime per host. Podman is the default; set runtime.kind to "docker" in @config/host.json to use rootless Docker. hostctl generates runtime-agnostic systemd units that call the configured runtime with explicit argument arrays.',
   },
   {
+    q: 'Can I run hostctl itself in a container?',
+    a: 'Yes. The repository root Dockerfile builds the single binary plus embedded Web UI into an OCI-agnostic image with no BuildKit-only syntax. The same recipe works with Docker, Podman, Buildah, nerdctl, or Kaniko: the non-root image (UID 10001) bootstraps /opt/host on first boot, persists state in a volume, forwards the published port to hostctl\'s loopback listener with socat, and passes any arguments through to the CLI. Host-coupled checks and workload actions still need the native Linux host with systemd --user and a rootless runtime.',
+  },
+  {
     q: 'How is this different from hand-written Docker Compose and Caddyfiles?',
     a: 'Manifests are the single source of truth. hostctl validates them, computes conflicts, compiles a bounded Caddyfile, and tracks derived state in a local registry. Deploy and install commands generate native systemd units with health checks and rollback; apps cannot inject raw Caddy directives.',
   },
@@ -61,6 +65,7 @@ const softwareSchema = {
     'Isolated internal networks and per-app database roles',
     'Atomic static deployments, health-checked service rollouts, and rollback',
     'Scoped CI/CD deploy tokens and HTTPS deploy API',
+    'OCI-agnostic container image for the CLI and embedded Web UI (Docker, Podman, Buildah, nerdctl)',
   ],
 };
 
@@ -127,6 +132,7 @@ const jsonLd = [websiteSchema, softwareSchema, faqSchema];
         <div class="hero-meta">
           <span><Icon name="check" size={15} /> No Node.js or build tools on the VPS</span>
           <span><Icon name="check" size={15} /> Podman or rootless Docker</span>
+          <span><Icon name="check" size={15} /> OCI-agnostic container image</span>
           <span><Icon name="check" size={15} /> Ubuntu 24.04 · Debian 12+</span>
         </div>
       </div>
@@ -714,6 +720,8 @@ const jsonLd = [websiteSchema, softwareSchema, faqSchema];
                 Tunnel to <code>127.0.0.1:9090</code> over SSH for gauges, live SSE logs, manifest
                 editing, routes, database backups, and deploy tokens. Or opt in to public exposure
                 through Caddy with Argon2id auth, CSRF protection, and optional CIDR allowlists.
+                The same CLI and Web UI also ship in an OCI-agnostic image that builds with Docker,
+                Podman, Buildah, nerdctl, or Kaniko.
               </p>
             </div>
             <div class="code-window step-code">
@@ -724,7 +732,12 @@ const jsonLd = [websiteSchema, softwareSchema, faqSchema];
 <span class="c-c"># optional: expose the UI behind Caddy + auth + CIDR allowlist</span>
 <span class="c-g">$</span> hostctl ui enable-public --domain panel.example.com \
     --allow-cidr 203.0.113.0/24
-<span class="c-g">$</span> hostctl system sync</code></pre>
+<span class="c-g">$</span> hostctl system sync
+
+<span class="c-c"># or run the CLI + Web UI from the OCI-agnostic container image</span>
+<span class="c-g">$</span> podman build -t hostctl:local .   # or docker build
+<span class="c-g">$</span> podman run --rm -p 127.0.0.1:9090:9090 \
+    -v hostctl-data:/opt/host hostctl:local</code></pre>
             </div>
           </div>
         </li>
@@ -1004,11 +1017,15 @@ const jsonLd = [websiteSchema, softwareSchema, faqSchema];
             <pre><code id="cta-command"><span class="c-g">$</span> git clone https://github.com/ccanokwuru/hostctl-sdd.git
 <span class="c-g">$</span> cd hostctl-sdd && cargo build --release
 <span class="c-g">$</span> ./target/release/hostctl system init --email you@example.com
-<span class="c-g">$</span> ./target/release/hostctl system sync</code></pre>
+<span class="c-g">$</span> ./target/release/hostctl system sync
+
+<span class="c-c"># or build the OCI-agnostic image (Docker, Podman, Buildah, nerdctl)</span>
+<span class="c-g">$</span> podman build -t hostctl:local .
+<span class="c-g">$</span> podman run --rm -p 127.0.0.1:9090:9090 -v hostctl-data:/opt/host hostctl:local</code></pre>
             <button class="copy-button" type="button" data-copy="#cta-command">Copy</button>
           </div>
           <p class="cta-note">
-            v0.1 preview: build from source while release artifacts are finalized in Phase 6.
+            v0.1 preview: build from source or the root Dockerfile while release artifacts are finalized in Phase 6.
           </p>
         </div>
       </div>

@@ -5,6 +5,21 @@ description: Initialize a host, deploy a static site, and run a health-checked w
 
 This walkthrough uses the actual grouped CLI of the v0.1 preview binary.
 
+:::tip[Container shortcut]
+The root `Dockerfile` builds an OCI-agnostic image containing the CLI and Web UI (Docker, Podman,
+Buildah, nerdctl, or Kaniko). Build and run it without installing Rust:
+
+```sh
+podman build -t hostctl:local .    # or: docker build -t hostctl:local .
+podman run --rm -p 127.0.0.1:9090:9090 -v hostctl-data:/opt/host hostctl:local
+```
+
+First boot initializes `/opt/host`; open <http://127.0.0.1:9090> and create the admin account at
+`/setup` (or pass `HOSTCTL_ADMIN_USER` / `HOSTCTL_ADMIN_PASSWORD`). The rest of this guide uses the
+native host binary, which is required for full host workload management (`systemd --user`,
+rootless runtime, Caddy). See [Installation](/docs/getting-started/installation/#container-image-oci-agnostic).
+:::
+
 ## 1. Initialize
 
 ```sh

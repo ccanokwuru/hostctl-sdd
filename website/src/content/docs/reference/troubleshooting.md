@@ -42,6 +42,31 @@ hostctl ext list
   .../@config/host.json`, you are probably pointed at a different root than the one you initialized
   with `system init`.
 
+## Container image
+
+The root `Dockerfile` builds an OCI-agnostic image (Docker, Podman, Buildah, nerdctl, Kaniko) with
+the entrypoint script handling first-boot initialization and the Web UI proxy.
+
+- **`-p 9090:9090` does not reach the Web UI**: `ui serve` is restricted to `127.0.0.1` by
+  `SPEC-01.R4`. Use the default entrypoint (it runs `ui serve` on
+  `HOSTCTL_UI_INTERNAL_PORT=9091` and `socat` forwards `HOSTCTL_UI_PORT=9090`), rather than passing
+  `ui serve` as an explicit command. If you override `HOSTCTL_UI_PORT`, publish that same port.
+- **Permission denied writing `/opt/host`**: the image runs as UID/GID `10001`. Use a named volume
+  (`-v hostctl-data:/opt/host`), a bind mount owned by `10001:10001`, or Podman's `:U` suffix
+  (`--volume ./host:/opt/host:U`).
+- **`hostctl doctor` fails inside the container**: expected for checks that inspect the host
+  (`systemctl --user`, lingering, `sysctl`, `ufw`, swap, rootless runtime). Run `doctor` with the
+  native binary on the Linux host; the container packages the CLI and Web UI, not the host stack.
+- **Web UI warns that no admin exists**: set `HOSTCTL_ADMIN_USER` and `HOSTCTL_ADMIN_PASSWORD` on
+  first run, open `/setup`, or run
+  `docker exec <container> hostctl ui password --username admin --password-stdin`.
+- **Container stops after inactivity**: the container default is `HOSTCTL_UI_IDLE_TIMEOUT=0`
+  (disabled). If you set a non-zero timeout, the Web UI exits after that idle window.
+- **Healthcheck fails**: inspect `docker logs` / `podman logs`. The healthcheck calls `curl` on
+  `http://127.0.0.1:${HOSTCTL_UI_PORT:-9090}/api/v1/health` through the container proxy. Podman's
+  default OCI image format ignores Docker `HEALTHCHECK` metadata; use `podman build --format docker`
+  if you want `podman ps` to report container health.
+
 ## Host initialization and prerequisites
 
 ### `system init` says the root is already initialized

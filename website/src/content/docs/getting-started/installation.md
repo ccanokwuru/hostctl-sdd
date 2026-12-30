@@ -78,6 +78,44 @@ sudo install -Dm644 man/hostctl.1 /usr/local/share/man/man1/hostctl.1
 The release profile uses `opt-level = "z"`, LTO, and symbol stripping. The architecture target is a
 stripped binary at or below **15 MB**.
 
+### Container image (OCI-agnostic)
+
+The repository root ships a `Dockerfile` and `docker-entrypoint.sh` that compile the single
+`hostctl` binary (CLI + embedded Web UI) into a small Debian runtime image. The recipe uses fully
+qualified base images (`docker.io/library/rust:1-bookworm` and
+`docker.io/library/debian:bookworm-slim`) and no BuildKit-only syntax, so the same build works with
+Docker, Podman, Buildah, nerdctl, or Kaniko:
+
+```sh
+# Build with Docker or Podman — identical image
+docker build -t hostctl:local .
+# or: podman build -t hostctl:local .
+
+# Serve the Web UI on http://127.0.0.1:9090 (first boot runs `hostctl system init` on an empty volume)
+docker run --rm -p 127.0.0.1:9090:9090 \
+  -e HOSTCTL_ADMIN_USER=admin -e HOSTCTL_ADMIN_PASSWORD='change-me-now' \
+  -v hostctl-data:/opt/host hostctl:local
+
+# Pass any CLI subcommand straight through to the binary
+docker run --rm -v hostctl-data:/opt/host hostctl:local doctor --json
+```
+
+- State (`@config`, `@statics`, `@web-services`, `@data`, …) persists in the `/opt/host` volume
+  (`HOSTCTL_ROOT`).
+- The runtime image runs as non-root numeric UID/GID `10001:10001` and declares a `HEALTHCHECK`
+  against `/api/v1/health`. Docker preserves it; Podman's default OCI image format ignores
+  Docker healthcheck metadata unless built with `podman build --format docker`. The entrypoint
+  always verifies `/api/v1/health` before opening the proxy.
+- `SPEC-01.R4` forbids `ui serve` from binding `0.0.0.0`, so the entrypoint runs it on
+  `127.0.0.1:${HOSTCTL_UI_INTERNAL_PORT:-9091}` and uses `socat` to forward
+  `${HOSTCTL_UI_PORT:-9090}`. Ordinary port publishing works across OCI runtimes without
+  host-network mode.
+- `HOSTCTL_UI_IDLE_TIMEOUT` defaults to `0` inside the container (auto-shutdown disabled);
+  `HOSTCTL_ACME_EMAIL` seeds the first-boot `hostctl system init --email` value.
+- The image packages hostctl only. Host checks and workload management that depend on
+  `systemd --user`, rootless Podman/Docker, `hostctl-caddy`, or `ufw` still require a Linux host
+  with those prerequisites.
+
 :::caution[Preview status]
 In the v0.1 preview, `scripts/install-vps.sh` is still being aligned with the current grouped CLI,
 and `https://hostctl.dev/install.sh` is not yet a published release artifact. If those commands are

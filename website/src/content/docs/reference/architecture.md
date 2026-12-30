@@ -156,6 +156,36 @@ There is no raw Caddy injection field.
   `rollback_failed` (exit 6). On success, append a `healthy` entry to `releases.json` capped by
   `releaseRetention`.
 
+## Container image
+
+The root `Dockerfile` (with `docker-entrypoint.sh`) packages the binary for any OCI-compatible
+builder/runtime: Docker, Podman, Buildah, nerdctl, or Kaniko.
+
+- **Multi-stage build**: `docker.io/library/rust:1-bookworm` compiles
+  `cargo build --release --bin hostctl`; `docker.io/library/debian:bookworm-slim` runtime adds only
+  `ca-certificates`, `curl`, and `socat`.
+- **Portable recipe**: fully qualified base images, no `# syntax` directive, no BuildKit-only
+  heredocs or cache mounts, and multi-arch base images (amd64/arm64).
+- **Runtime contract**: binary at `/usr/local/bin/hostctl`, entrypoint at
+  `/usr/local/bin/docker-entrypoint.sh`, numeric non-root user `10001:10001`, `VOLUME /opt/host`,
+  `EXPOSE 9090`, `STOPSIGNAL SIGTERM`, and OCI `org.opencontainers.image.*` labels.
+- **Entrypoint**: no arguments bootstraps `hostctl system init` when `@config/host.json` is missing, then
+  runs `ui serve --listen 127.0.0.1:${HOSTCTL_UI_INTERNAL_PORT:-9091}`. Because `SPEC-01.R4`
+  forbids axum from binding `0.0.0.0`, `socat` forwards `${HOSTCTL_UI_PORT:-9090}` to that loopback
+  listener, so ordinary port publishing works without host-network mode. Explicit arguments skip
+  the bootstrap and are `exec`'d directly as `hostctl <args>`.
+- **Healthcheck**: `curl` against `/api/v1/health` on the published container port (preserved by
+  Docker; Podman's default OCI format drops Docker healthcheck metadata unless built with
+  `--format docker`).
+- **Environment**: `HOSTCTL_ROOT`, `HOSTCTL_ACME_EMAIL`, `HOSTCTL_UI_PORT`,
+  `HOSTCTL_UI_INTERNAL_PORT`, `HOSTCTL_UI_IDLE_TIMEOUT` (default `0` in the container),
+  `HOSTCTL_ADMIN_USER`, `HOSTCTL_ADMIN_PASSWORD`, and `RUST_LOG`.
+- **Scope**: the image carries hostctl (CLI + Web UI + embedded assets) only; host-coupled
+  operations still rely on the host's `systemd --user`, rootless OCI runtime, Caddy container, and
+  `ufw`.
+- **Reference API**: `Dockerfile.api` builds the example Turborepo Node service with
+  `pnpm deploy --prod` and works with the same OCI builders.
+
 ## Web UI process model
 
 - `ui serve` adopts systemd socket activation (`SD_LISTEN_FDS` FD 3) or binds the configured

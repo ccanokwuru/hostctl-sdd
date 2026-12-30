@@ -23,6 +23,8 @@ UI with a small set of strict guarantees:
   and never publish their ports.
 - **Nothing is built on the VPS.** CI builds static bundles and OCI images; hostctl deploys them
   atomically with health checks and rollback.
+- **OCI-agnostic packaging.** The root `Dockerfile` builds a non-root image containing the CLI and
+  Web UI, and works with Docker, Podman, Buildah, nerdctl, or Kaniko.
 
 :::caution[Preview status]
 `hostctl` is at **v0.1 preview**. Specifications are complete and Phases 0–5 are implemented;
@@ -32,8 +34,8 @@ Build from source and run `hostctl system doctor` before relying on a host.
 
 ## Start here
 
-- **[Installation](/docs/getting-started/installation/)** — requirements, building the binary, and
-  initializing `/opt/host`.
+- **[Installation](/docs/getting-started/installation/)** — requirements, building the binary or
+  the OCI-agnostic container image, and initializing `/opt/host`.
 - **[Quick start](/docs/getting-started/quick-start/)** — initialize a host, deploy a static site,
   and run a health-checked web service.
 - **[Core concepts](/docs/getting-started/concepts/)** — manifests, the registry, reconciliation,

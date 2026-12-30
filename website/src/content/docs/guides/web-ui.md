@@ -75,6 +75,40 @@ ssh -N -L 9090:127.0.0.1:9090 deploy@your-vps
 # then open http://127.0.0.1:9090
 ```
 
+## Running in a container
+
+The root `Dockerfile` packages `hostctl` (CLI + embedded Web UI) as an OCI-agnostic image that
+builds and runs with Docker, Podman, Buildah, nerdctl, or Kaniko:
+
+```sh
+docker build -t hostctl:local .      # or: podman build -t hostctl:local .
+
+# Default: bootstrap an empty root, then serve the Web UI
+docker run --rm -p 127.0.0.1:9090:9090 \
+  -e HOSTCTL_ADMIN_USER=admin -e HOSTCTL_ADMIN_PASSWORD='change-me-now' \
+  -v hostctl-data:/opt/host hostctl:local
+
+# Any arguments bypass the Web UI bootstrap and run the CLI directly
+docker run --rm -v hostctl-data:/opt/host hostctl:local ui token list
+```
+
+- On first boot with an empty `/opt/host` volume, the entrypoint runs
+  `hostctl system init --email "${HOSTCTL_ACME_EMAIL:-admin@example.com}"` before starting `ui serve`.
+- `SPEC-01.R4` restricts `ui serve` to `127.0.0.1`, so the entrypoint binds it to
+  `127.0.0.1:${HOSTCTL_UI_INTERNAL_PORT:-9091}` and `socat` forwards the published
+  `${HOSTCTL_UI_PORT:-9090}`. Do not run `ui serve` as a raw container command and expect
+  `-p` to reach it.
+- `HOSTCTL_UI_IDLE_TIMEOUT` defaults to `0` in the container (no idle shutdown). Set it to a
+  positive number of seconds if you want the container to exit after inactivity.
+- The image runs as non-root UID/GID `10001:10001`, declares `VOLUME /opt/host`, and adds a
+  healthcheck against `http://127.0.0.1:${HOSTCTL_UI_PORT:-9090}/api/v1/health`.
+- Admin bootstrap works the same way as on a host: set `HOSTCTL_ADMIN_USER` and
+  `HOSTCTL_ADMIN_PASSWORD` (remove the password variable once bootstrapped), or use `/setup`.
+- The container cannot see the host's `systemd --user`, rootless runtime, or `hostctl-caddy`, so
+  host-level actions such as `doctor`, Caddy reloads, and unit installation need the native host
+  binary. The container is a portable way to run the CLI and Web UI against a mounted
+  `HOSTCTL_ROOT`.
+
 ## Setting the admin password
 
 Before first login, create an admin account:
@@ -129,7 +163,7 @@ user exists, `/setup` redirects to `/login`.
 | **Routes** (`/routes`) | Shows compiled routes, whether the compiled output matches the active file, `Validate only` (`POST /routes/validate`, staging validation without touching active routes), and `Validate & Reload` (`POST /routes/reload`). |
 | **Networks** (`/networks`) | Lists networks with members and default badges, and generates/removes network manifests as described in [Networks](/docs/guides/networks/). |
 | **Databases** (`/databases`) | Installs engines, starts/stops/restarts engine units, triggers backups, provisions/drops/restores app databases with typed confirmations, shows masked connection info with explicit reveal, and lists backups. See [Databases and backups](/docs/guides/databases/). |
-| **System** (`/system`) | Runs shared `doctor` prerequisite checks, initializes the host tree (same routine as `hostctl init`, with typed `init` confirmation when forcing re-initialization), and runs full reconciliation (`sync`). |
+| **System** (`/system`) | Runs shared `doctor` prerequisite checks, initializes the host tree (same routine as `hostctl system init`, with typed `init` confirmation when forcing re-initialization), and runs full reconciliation (`sync`). |
 | **Mail** (`/mail`) | Lists mail server manifests and installs/updates a UwUMail server using the same manifest building, conflict checks, and orchestration as `hostctl mail install`. Supports dry-run and requires typed `install` confirmation for real installs. |
 | **Extensions** (`/extensions`) | Lists discovered `@extensions/*/extension.json` templates and materializes a new web service from one, equivalent to `hostctl ext apply`, with dry-run support. |
 | **Settings** (`/settings`) | Host configuration form, public exposure controls, setup-panel fields, release/upload limits, deploy token management, and admin password change (current password + confirmation, Argon2id). |

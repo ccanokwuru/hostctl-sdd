@@ -83,7 +83,7 @@ curl -fsSL https://hostctl.dev/install.sh | sh
 curl -fsSL https://raw.githubusercontent.com/ccanokwuru/hostctl-sdd/main/scripts/install-vps.sh | sh
 
 # Bootstrap a new VPS (creates /opt/host layout)
-hostctl init
+hostctl system init
 
 # Deploy a static site (CI builds → pushes to GitHub Container Registry)
 # CI: ghcr.io/your-app:abc123 -> rsync to /opt/host/@statics/app/releases/abc123
@@ -96,6 +96,40 @@ hostctl deploy service api --image ghcr.io/api:v1.2.3
 ssh -L 9090:127.0.0.1:9090 vps
 # Then visit http://127.0.0.1:9090 in your browser
 ```
+
+---
+
+## Run in a Container (OCI-Agnostic)
+
+The root `Dockerfile` + `docker-entrypoint.sh` build the single `hostctl` binary (CLI + embedded Web UI) and run with any OCI-compatible builder/runtime (Docker, Podman, Buildah, nerdctl, Kaniko). The recipe uses fully qualified base images (`rust:1-bookworm`, `debian:bookworm-slim`) and no BuildKit-only syntax.
+
+```bash
+# Build (Docker or Podman — same image)
+docker build -t hostctl:local .
+# or: podman build -t hostctl:local .
+
+# Run the Web UI (publishes 127.0.0.1:9090 on the host; first boot runs `hostctl system init`)
+docker run --rm -p 127.0.0.1:9090:9090 \
+  -e HOSTCTL_ADMIN_USER=admin -e HOSTCTL_ADMIN_PASSWORD='change-me-now' \
+  -v hostctl-data:/opt/host hostctl:local
+
+# Or run any CLI subcommand directly
+docker run --rm -v hostctl-data:/opt/host hostctl:local doctor --json
+```
+
+Open `http://127.0.0.1:9090` (or use first-run `/setup` if no admin env vars were supplied). The image runs as non-root UID/GID `10001:10001`, persists state in the `/opt/host` volume (`HOSTCTL_ROOT`), ships an `/api/v1/health` healthcheck, and sets OCI `org.opencontainers.image.*` labels. Because `SPEC-01.R4` restricts `ui serve` to `127.0.0.1`, the entrypoint binds it to an internal loopback port and uses `socat` to forward the published port — no host-network mode required.
+
+| Variable | Default | Purpose |
+| :--- | :--- | :--- |
+| `HOSTCTL_ROOT` | `/opt/host` | Host root directory (mount a volume here) |
+| `HOSTCTL_ACME_EMAIL` | `admin@example.com` | ACME email used by first-boot `hostctl system init` |
+| `HOSTCTL_UI_PORT` | `9090` | Port exposed by the container proxy |
+| `HOSTCTL_UI_INTERNAL_PORT` | `9091` | Loopback port bound by `hostctl ui serve` |
+| `HOSTCTL_UI_IDLE_TIMEOUT` | `0` | Idle shutdown seconds (`0` disables auto-exit in the container) |
+| `HOSTCTL_ADMIN_USER` / `HOSTCTL_ADMIN_PASSWORD` | — | Optional first-run admin bootstrap (remove the password afterwards) |
+| `RUST_LOG` | `hostctl=info` | Logging filter |
+
+The image packages hostctl only: host-level operations that need `systemd --user`, rootless Podman/Docker, Caddy, or `ufw` still require a Linux host with those prerequisites. `Dockerfile.api` remains the reference build recipe for the Turborepo API service and is likewise builder-agnostic.
 
 ---
 
@@ -141,6 +175,7 @@ This repository is the **Spec-Driven Development (SDD) Kit** — a complete blue
 | `schemas/*.schema.json` | JSON Schemas defining manifest contracts |
 | `phases/PHASE-X-*.md` | Ordered implementation roadmap |
 | `adr/ADR-001..ADR-009` | Architecture Decision Records explaining trade-offs |
+| `Dockerfile`, `docker-entrypoint.sh` | OCI-agnostic container image for the CLI and embedded Web UI |
 
 **Status**: Specifications complete. Phases 0–5 implemented; Phase 6 (CI/CD, hardening & release) remaining.
 
