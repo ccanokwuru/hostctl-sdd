@@ -47,6 +47,7 @@ pub fn router(state: AppState) -> Router {
     // Public routes (no session required).
     let public = Router::new()
         .route("/login", get(auth::login_get).post(auth::login_post))
+        .route("/setup", get(auth::setup_get).post(auth::setup_post))
         .route("/assets/:hash/:file", get(assets::serve_asset))
         .route("/api/v1/health", get(api::health))
         // These perform their own session-or-token authentication so CI/CD
@@ -108,6 +109,7 @@ pub fn router(state: AppState) -> Router {
             "/settings",
             get(console::settings_get).post(console::settings_update_post),
         )
+        .route("/settings/setup", post(console::settings_setup_post))
         .route("/settings/tokens", post(console::settings_token_create_post))
         .route(
             "/settings/tokens/:id/revoke",
@@ -191,10 +193,23 @@ pub async fn serve_with_poll(
     let listen_addr = listen_override.unwrap_or_else(|| config.ui.listen.clone());
     crate::web::sync::validate_listen_addr(&listen_addr)?;
 
-    if !has_any_user(state.root()).unwrap_or(false) {
-        let banner = "No admin account configured. Run `hostctl ui password` over SSH before logging in.";
-        tracing::warn!("{}", banner);
-        eprintln!("[hostctl] {}", banner);
+    match auth::bootstrap_admin_from_env(state.root()) {
+        Ok(Some(username)) => {
+            tracing::warn!(
+                "Bootstrapped initial admin '{}' from environment; remove HOSTCTL_ADMIN_PASSWORD",
+                username
+            );
+        }
+        Ok(None) => {
+            if !has_any_user(state.root()).unwrap_or(false) {
+                let banner = "No admin account configured. Open /setup (or run `hostctl ui password` over SSH) before logging in.";
+                tracing::warn!("{}", banner);
+                eprintln!("[hostctl] {}", banner);
+            }
+        }
+        Err(err) => {
+            eprintln!("[hostctl] failed to bootstrap admin from environment: {}", err);
+        }
     }
 
     let listener = match listenfd::ListenFd::from_env().take_tcp_listener(0) {

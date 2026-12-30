@@ -16,7 +16,7 @@
       {% endif %}
       {% if no_users %}
         <div class="alert warn">
-          No admin user exists yet. Run <code>hostctl ui password</code> via SSH first — no default password is shipped.
+          No admin user exists yet. <a href="/setup">Create the first admin account</a> or run <code>hostctl ui password</code> via SSH — no default password is shipped.
         </div>
       {% endif %}
       <form method="post" action="/login">

@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Set up admin · hostctl</title>
+  <link rel="stylesheet" href="{{ assets.css }}">
+</head>
+<body>
+  <div class="login-wrap">
+    <div class="panel">
+      <h1>hostctl first-run setup</h1>
+      <p class="muted">Create the initial admin account for this VPS. This page is disabled once an admin exists.</p>
+      {% if let Some(err) = error %}
+        <div class="alert error">{{ err }}</div>
+      {% endif %}
+      <form method="post" action="/setup">
+        <input type="hidden" name="_csrf" value="{{ csrf }}">
+        <label>Username
+          <input type="text" name="username" value="{{ username }}" autocomplete="username" required autofocus>
+        </label>
+        <label>Password (minimum 8 characters)
+          <input type="password" name="password" autocomplete="new-password" minlength="8" required>
+        </label>
+        <label>Confirm password
+          <input type="password" name="confirm" autocomplete="new-password" minlength="8" required>
+        </label>
+        <button type="submit" class="primary">Create admin account</button>
+      </form>
+      <p class="muted small" style="margin-top:0.8rem;">You can also run <code>hostctl ui password</code> via SSH, or set <code>HOSTCTL_ADMIN_USER</code> and <code>HOSTCTL_ADMIN_PASSWORD</code> before starting the UI.</p>
+    </div>
+  </div>
+</body>
+</html>

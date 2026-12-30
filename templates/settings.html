@@ -59,6 +59,63 @@
 </div>
 
 <div class="panel">
+  <h2>Deployment &amp; CI setup</h2>
+  <p class="muted">Maps the deployment/CI and bootstrap environment variables to <code>@config/host.json</code>. Secret fields are never displayed; leave them blank to keep the existing value.</p>
+  <form method="post" action="/settings/setup">
+    <input type="hidden" name="_csrf" value="{{ layout.csrf }}">
+    <div class="grid two">
+      <div class="stack">
+        <label>HOSTCTL_PANEL_URL
+          <input type="url" name="setup_panel_url" value="{{ setup_panel_url }}" placeholder="https://panel.example.com">
+        </label>
+        <label>HOSTCTL_DEPLOY_TOKEN{% if setup_deploy_token_set %} <span class="badge ok">configured</span>{% endif %}
+          <input type="password" name="setup_deploy_token" value="" autocomplete="off" placeholder="{% if setup_deploy_token_set %}Leave blank to keep existing token{% else %}hctl_&lt;id&gt;_&lt;secret&gt;{% endif %}">
+        </label>
+        {% if setup_deploy_token_set %}
+        <label><input type="checkbox" name="setup_deploy_token_clear" value="true" style="width:auto; display:inline;"> Clear stored deploy token</label>
+        {% endif %}
+        <label>EMAIL (ACME certificate email)
+          <input type="email" name="acme_email" value="{{ acme_email }}" required>
+        </label>
+        <label>HOSTCTL_SSH_HOST
+          <input type="text" name="setup_ssh_host" value="{{ setup_ssh_host }}" placeholder="203.0.113.10">
+        </label>
+        <label>HOSTCTL_SSH_USER
+          <input type="text" name="setup_ssh_user" value="{{ setup_ssh_user }}" placeholder="deploy">
+        </label>
+        <label>HOSTCTL_SSH_KEY{% if setup_ssh_key_set %} <span class="badge ok">configured</span>{% endif %}
+          <textarea name="setup_ssh_key" autocomplete="off" placeholder="{% if setup_ssh_key_set %}Leave blank to keep existing private key{% else %}-----BEGIN OPENSSH PRIVATE KEY-----{% endif %}"></textarea>
+        </label>
+        {% if setup_ssh_key_set %}
+        <label><input type="checkbox" name="setup_ssh_key_clear" value="true" style="width:auto; display:inline;"> Clear stored SSH key</label>
+        {% endif %}
+      </div>
+      <div class="stack">
+        <label>HOSTCTL_USER
+          <input type="text" name="setup_hostctl_user" value="{{ setup_hostctl_user }}" placeholder="deploy">
+        </label>
+        <label>HOSTCTL_ROOT
+          <input type="text" name="setup_hostctl_root" value="{{ setup_hostctl_root }}" placeholder="/opt/host">
+        </label>
+        <label>HOSTCTL_RUNTIME
+          <select name="setup_runtime">
+            <option value="podman" {% if setup_runtime == "podman" %}selected{% endif %}>podman</option>
+            <option value="docker" {% if setup_runtime == "docker" %}selected{% endif %}>docker</option>
+          </select>
+        </label>
+        <label>VERSION
+          <input type="text" name="setup_version" value="{{ setup_version }}" placeholder="latest">
+        </label>
+        <label>RUST_LOG
+          <input type="text" name="setup_rust_log" value="{{ setup_rust_log }}" placeholder="hostctl=info">
+        </label>
+      </div>
+    </div>
+    <button type="submit" class="primary">Save setup settings</button>
+  </form>
+</div>
+
+<div class="panel">
   <h2>CI/CD deploy tokens</h2>
   {% if let Some(token) = new_token %}
     <div class="alert ok">

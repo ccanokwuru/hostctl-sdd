@@ -74,6 +74,21 @@ impl Harness {
         }
     }
 
+    fn new_uninitialized() -> Self {
+        let temp = TempDir::new().unwrap();
+        let root = temp.path().to_path_buf();
+        setup_root(&root);
+        let config = HostConfig::default();
+        let state = AppState::new(root.clone(), &config).unwrap();
+        let app = router(state.clone());
+        Self {
+            temp,
+            root,
+            state,
+            app,
+        }
+    }
+
     async fn send(&self, req: Request<Body>) -> Response {
         self.app.clone().oneshot(req).await.unwrap()
     }
@@ -113,6 +128,27 @@ fn get_request(uri: &str, headers: &[(&str, &str)]) -> Request<Body> {
         builder = builder.header(*k, *v);
     }
     builder.body(Body::empty()).unwrap()
+}
+
+fn extract_cookie(resp: &Response, name: &str) -> Option<String> {
+    for value in resp.headers().get_all(header::SET_COOKIE) {
+        let Ok(raw) = value.to_str() else { continue };
+        let prefix = format!("{}=", name);
+        if let Some(rest) = raw.strip_prefix(&prefix) {
+            let val = rest.split(';').next()?.to_string();
+            if !val.is_empty() {
+                return Some(format!("{}={}", name, val));
+            }
+        }
+    }
+    None
+}
+
+fn extract_setup_csrf(html: &str) -> String {
+    let marker = "name=\"_csrf\" value=\"";
+    let start = html.find(marker).expect("setup csrf input present") + marker.len();
+    let end = html[start..].find('"').unwrap() + start;
+    html[start..end].to_string()
 }
 
 fn extract_session_cookie(resp: &Response) -> Option<String> {
@@ -906,4 +942,212 @@ async fn service_json_deploy_updates_manifest_unit_and_audits_without_secrets() 
     );
     let resp = app.clone().oneshot(req).await.unwrap();
     assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn first_run_setup_creates_admin_and_is_disabled_after() {
+    let h = Harness::new_uninitialized();
+
+    // Login page points at /setup and there are no users yet.
+    let resp = h.send(get_request("/login", &[])).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let html = body_string(resp).await;
+    assert!(html.contains("/setup"));
+
+    // GET /setup issues a CSRF cookie + hidden token.
+    let resp = h.send(get_request("/setup", &[])).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let setup_cookie = extract_cookie(&resp, "hostctl_setup_csrf").expect("setup csrf cookie");
+    let html = body_string(resp).await;
+    assert!(html.contains("first-run setup"));
+    let csrf = extract_setup_csrf(&html);
+
+    // Missing/mismatched CSRF is rejected.
+    let resp = h
+        .send(form_request(
+            "POST",
+            "/setup",
+            "username=admin&password=super-secret-1&confirm=super-secret-1",
+            &[("cookie", &setup_cookie)],
+        ))
+        .await;
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+    assert!(!h.root.join("@config/auth/users.json").exists());
+
+    // Mismatched confirmation is rejected.
+    let resp = h
+        .send(form_request(
+            "POST",
+            "/setup",
+            &format!(
+                "username=admin&password=super-secret-1&confirm=other-secret-1&_csrf={}",
+                csrf
+            ),
+            &[("cookie", &setup_cookie)],
+        ))
+        .await;
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    assert!(!h.root.join("@config/auth/users.json").exists());
+
+    // Valid submission creates the admin, starts a session, and redirects home.
+    let resp = h
+        .send(form_request(
+            "POST",
+            "/setup",
+            &format!(
+                "username=admin&password=super-secret-1&confirm=super-secret-1&_csrf={}",
+                csrf
+            ),
+            &[("cookie", &setup_cookie)],
+        ))
+        .await;
+    assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        resp.headers().get(header::LOCATION).unwrap().to_str().unwrap(),
+        "/"
+    );
+    let session = extract_session_cookie(&resp).expect("setup starts session");
+    assert!(h.root.join("@config/auth/users.json").is_file());
+    let resp = h.send(get_request("/", &[("cookie", &session)])).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    // The setup page is permanently disabled once a user exists.
+    let resp = h.send(get_request("/setup", &[])).await;
+    assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        resp.headers().get(header::LOCATION).unwrap().to_str().unwrap(),
+        "/login"
+    );
+    let resp = h
+        .send(form_request(
+            "POST",
+            "/setup",
+            &format!(
+                "username=other&password=super-secret-2&confirm=super-secret-2&_csrf={}",
+                csrf
+            ),
+            &[("cookie", &setup_cookie)],
+        ))
+        .await;
+    assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+    let users = fs::read_to_string(h.root.join("@config/auth/users.json")).unwrap();
+    assert!(users.contains("\"admin\""));
+    assert!(!users.contains("\"other\""));
+}
+
+#[tokio::test]
+async fn settings_setup_saves_env_mapping_and_masks_secrets() {
+    let h = Harness::new();
+    let cookie = h.login().await;
+    let resp = h.send(get_request("/settings", &[("cookie", &cookie)])).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let html = body_string(resp).await;
+    for label in [
+        "HOSTCTL_PANEL_URL",
+        "HOSTCTL_DEPLOY_TOKEN",
+        "HOSTCTL_SSH_HOST",
+        "HOSTCTL_SSH_USER",
+        "HOSTCTL_SSH_KEY",
+        "HOSTCTL_USER",
+        "HOSTCTL_ROOT",
+        "HOSTCTL_RUNTIME",
+        "VERSION",
+        "RUST_LOG",
+    ] {
+        assert!(html.contains(label), "settings page should show {}", label);
+    }
+    let csrf = extract_csrf(&html);
+
+    let token = "hctl_abcdefghijklmnopqrstuvwx_supersecretvalue";
+    let key = "-----BEGIN OPENSSH PRIVATE KEY-----\nsecretkeymaterial\n-----END OPENSSH PRIVATE KEY-----";
+    let body = format!(
+        "_csrf={}&acme_email=ops@example.com&setup_panel_url=https%3A%2F%2Fpanel.example.com&setup_deploy_token={}&setup_ssh_host=203.0.113.10&setup_ssh_user=deploy&setup_ssh_key={}&setup_hostctl_user=deploy&setup_hostctl_root=%2Fopt%2Fhost&setup_runtime=docker&setup_version=latest&setup_rust_log=hostctl%3Ddebug",
+        csrf,
+        url::form_urlencoded::byte_serialize(token.as_bytes()).collect::<String>(),
+        url::form_urlencoded::byte_serialize(key.as_bytes()).collect::<String>(),
+    );
+    let resp = h
+        .send(form_request(
+            "POST",
+            "/settings/setup",
+            &body,
+            &[("cookie", &cookie)],
+        ))
+        .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let html = body_string(resp).await;
+    assert!(html.contains("Setup settings saved"));
+    assert!(!html.contains("supersecretvalue"), "deploy token must be masked");
+    assert!(!html.contains("secretkeymaterial"), "ssh key must be masked");
+    assert!(html.contains("configured"));
+
+    let stored = fs::read_to_string(h.root.join("@config/host.json")).unwrap();
+    let config: HostConfig = serde_json::from_str(&stored).unwrap();
+    assert_eq!(config.acme_email, "ops@example.com");
+    assert_eq!(config.setup.panel_url, "https://panel.example.com");
+    assert_eq!(config.setup.deploy_token, token);
+    assert_eq!(config.setup.ssh_host, "203.0.113.10");
+    assert_eq!(config.setup.ssh_key, key);
+    assert_eq!(config.setup.rust_log, "hostctl=debug");
+    assert_eq!(config.runtime.kind.as_str(), "docker");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(h.root.join("@config/host.json"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+
+    // Blank secret fields keep the existing stored values.
+    let body = format!(
+        "_csrf={}&acme_email=ops@example.com&setup_panel_url=https%3A%2F%2Fpanel.example.com&setup_deploy_token=&setup_ssh_host=203.0.113.10&setup_ssh_user=deploy&setup_ssh_key=&setup_hostctl_user=deploy&setup_hostctl_root=%2Fopt%2Fhost&setup_runtime=podman&setup_version=v1.2.3&setup_rust_log=hostctl%3Dinfo",
+        csrf
+    );
+    let resp = h
+        .send(form_request(
+            "POST",
+            "/settings/setup",
+            &body,
+            &[("cookie", &cookie)],
+        ))
+        .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let stored = fs::read_to_string(h.root.join("@config/host.json")).unwrap();
+    let config: HostConfig = serde_json::from_str(&stored).unwrap();
+    assert_eq!(config.setup.deploy_token, token);
+    assert_eq!(config.setup.ssh_key, key);
+    assert_eq!(config.setup.version, "v1.2.3");
+    assert_eq!(config.runtime.kind.as_str(), "podman");
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn bootstrap_admin_from_env_only_runs_when_no_user_exists() {
+    let temp = TempDir::new().unwrap();
+    let root = temp.path();
+    setup_root(root);
+    std::env::remove_var("HOSTCTL_ADMIN_PASSWORD");
+    std::env::remove_var("HOSTCTL_ADMIN_USER");
+    assert_eq!(
+        hostctl::web::handlers::auth::bootstrap_admin_from_env(root).unwrap(),
+        None
+    );
+
+    std::env::set_var("HOSTCTL_ADMIN_USER", "rootadmin");
+    std::env::set_var("HOSTCTL_ADMIN_PASSWORD", "bootstrap-secret-1");
+    let created = hostctl::web::handlers::auth::bootstrap_admin_from_env(root).unwrap();
+    assert_eq!(created.as_deref(), Some("rootadmin"));
+    assert!(hostctl::security::auth::verify_user(root, "rootadmin", "bootstrap-secret-1").unwrap());
+    // Subsequent call is a no-op once a user exists, even with a new password.
+    std::env::set_var("HOSTCTL_ADMIN_PASSWORD", "another-secret-2");
+    assert_eq!(
+        hostctl::web::handlers::auth::bootstrap_admin_from_env(root).unwrap(),
+        None
+    );
+    assert!(hostctl::security::auth::verify_user(root, "rootadmin", "bootstrap-secret-1").unwrap());
+    std::env::remove_var("HOSTCTL_ADMIN_PASSWORD");
+    std::env::remove_var("HOSTCTL_ADMIN_USER");
 }

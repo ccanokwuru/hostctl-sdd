@@ -8,7 +8,7 @@
 ## 1. Admin Authentication (`@config/auth/users.json`)
 
 - **SPEC-09.R1**: Passwords MUST be hashed with **Argon2id** (`argon2` crate, OWASP recommended params: `m=19456`, `t=2`, `p=1`).
-- **SPEC-09.R2**: If no admin user exists yet, `hostctl ui serve` displays a setup banner instructing the operator to run `hostctl ui password` via SSH — never ship a default password!
+- **SPEC-09.R2**: If no admin user exists yet, the Web UI exposes a one-time `GET/POST /setup` page (Argon2id username/password creation, CSRF protected) that creates the first admin account and is permanently disabled once any user exists; `hostctl ui password` via SSH remains supported. In addition, when `hostctl ui serve` starts with no users, it MAY bootstrap the first admin from `HOSTCTL_ADMIN_USER` (default `admin`) and `HOSTCTL_ADMIN_PASSWORD` — never ship a default password! If neither path is used, `hostctl ui serve` displays a setup banner.
 - **SPEC-09.R3 — Session Cookies**:
   - Signed/authenticated opaque or HMAC-SHA256 session token (secret key persisted in `@config/auth/session.key`, `0600`, auto-generated via `OsRng`).
   - Cookie attributes: `HttpOnly; SameSite=Lax; Path=/` plus `Secure` when `X-Forwarded-Proto: https` or `publicExposure.enabled == true`.
@@ -45,6 +45,7 @@
 
 ## 5. Secrets & `.env` Hygiene
 
-- **SPEC-09.R12**: All `deployment.env`, `users.json`, `tokens.json`, and `session.key` files MUST be written with Unix mode `0600` (`umask` safe creation).
+- **SPEC-09.R12**: All `deployment.env`, `host.json` (which may contain deployment/CI setup credentials), `users.json`, `tokens.json`, and `session.key` files MUST be written with Unix mode `0600` (`umask` safe creation).
 - **SPEC-09.R13**: Web UI `.env` editor masks values by default and transmits updated secrets only over HTTPS (when public) or SSH-tunneled `127.0.0.1`.
 - **SPEC-09.R14**: Audit log (`@runtime/audit.log` JSONL, rotated) records timestamp, actor (`cli` / `ui:<user>` / `token:<label>`), action, target, and outcome — **never** logging secret values or tokens.
+- **SPEC-09.R15**: Deployment/CI setup secrets (`host.json` `setup.deployToken` and `setup.sshKey`) MUST be masked in the Web UI (`GET /settings` never renders their values) and must only be replaced via `POST /settings/setup`; environment-bootstrapped admin passwords are never logged.
