@@ -1,0 +1,84 @@
+{% extends "base.html" %}
+{% block title %}System · hostctl{% endblock %}
+{% block content %}
+<h1>System</h1>
+{% if let Some(err) = error %}
+  <div class="alert error">{{ err }}</div>
+{% endif %}
+{% if let Some(msg) = flash %}
+  <div class="alert ok">{{ msg }}</div>
+{% endif %}
+
+<div class="panel">
+  <div class="row" style="justify-content: space-between;">
+    <div>
+      <h2 style="margin: 0;">Reconcile &amp; sync</h2>
+      <p class="small muted" style="margin: 0.3rem 0 0;">Re-scan manifests, validate conflicts, rebuild <code>@runtime/registry.json</code>, stage compiled routes, validate with Caddy, and reload.</p>
+    </div>
+    <form method="post" action="/system/sync" class="inline">
+      <input type="hidden" name="_csrf" value="{{ layout.csrf }}">
+      <button type="submit" class="primary">Sync now</button>
+    </form>
+  </div>
+  <p class="small muted" style="margin-top: 0.6rem;">Equivalent to <code>hostctl sync</code>. Reports any Caddy validation/reload failure without hiding the registry/staging update.</p>
+</div>
+
+<div class="panel">
+  <div class="row" style="justify-content: space-between;">
+    <h2 style="margin: 0;">Prerequisite checks (<code>doctor</code>)</h2>
+    {% if all_passed %}
+      <span class="badge ok">all checks passed</span>
+    {% else %}
+      <span class="badge danger">some checks failed</span>
+    {% endif %}
+  </div>
+  {% if checks.is_empty() %}
+    <p class="muted">No prerequisite checks ran.</p>
+  {% else %}
+    <table>
+      <thead><tr><th>Check</th><th>Status</th><th>Details</th></tr></thead>
+      <tbody>
+      {% for check in checks %}
+        <tr>
+          <td>{{ check.name }}</td>
+          <td>{% if check.passed %}<span class="badge ok">PASS</span>{% else %}<span class="badge danger">FAIL</span>{% endif %}</td>
+          <td class="small">{{ check.details }}</td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  {% endif %}
+  <p class="small muted" style="margin-top: 0.6rem;">Same checks as <code>hostctl doctor --verbose</code>: OCI runtime version, systemd --user, linger, unprivileged ports, swap, disk, journald cap, and UFW rules.</p>
+</div>
+
+<div class="panel">
+  <h2>Initialization</h2>
+  <p class="small muted">
+    {% if initialized %}
+      Host is initialized at <code>@config/host.json</code> (ACME email: <code>{{ acme_email }}</code>).
+    {% else %}
+      No <code>@config/host.json</code> found yet.
+    {% endif %}
+    Running initialization creates the full directory tree, default networks (<code>public-web</code>, <code>database</code>, <code>internal</code>), base Caddyfile, and socket-activated Web UI systemd units — the same routine as <code>hostctl init</code>.
+  </p>
+  <form method="post" action="/system/init">
+    <input type="hidden" name="_csrf" value="{{ layout.csrf }}">
+    <div class="grid two">
+      <label>ACME email (optional on first init; kept if already configured)
+        <input type="email" name="email" value="{{ init_email }}" placeholder="admin@example.com">
+      </label>
+    </div>
+    <label><input type="checkbox" name="force" value="true" {% if init_force %}checked{% endif %} style="width:auto; display:inline;"> Force re-initialization (overwrites default network manifests, base Caddyfile, and UI units)</label>
+    <label>Type <code>init</code> to confirm forced re-initialization (required only when Force is checked)
+      <input type="text" name="confirm" autocomplete="off" placeholder="init">
+    </label>
+    <button type="submit" class="primary">Initialize</button>
+  </form>
+  <p class="small muted" style="margin-top: 0.6rem;">Without Force, initialization is rejected with <code>409</code> when already initialized.</p>
+</div>
+
+<div class="panel">
+  <h2>Preview limitations</h2>
+  <p class="small muted">Some CLI command groups are still preview stubs in this release and are deliberately not exposed as fake Web UI actions: <code>hostctl apps remove|status|start|stop|restart|logs</code>, <code>hostctl networks *</code>, <code>hostctl ports *</code>, <code>hostctl infra *</code>, and YAML output modes. Networks can still be listed, created, and removed from the Networks page using the real manifest implementation; service actions and live logs are available on each service app page.</p>
+</div>
+{% endblock %}

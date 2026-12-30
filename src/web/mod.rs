@@ -25,7 +25,7 @@ use tokio::net::TcpListener;
 
 use crate::core::errors::{HostctlError, Result};
 use crate::security::auth::has_any_user;
-use crate::web::handlers::{api, auth, console, databases, pages};
+use crate::web::handlers::{api, auth, console, databases, extensions, mail, pages, system};
 use crate::web::middleware::{
     activity_middleware, auth_middleware, csrf_middleware, security_headers_middleware,
 };
@@ -77,6 +77,7 @@ pub fn router(state: AppState) -> Router {
         .route("/apps/:name/logs/stream", get(sse::logs_stream))
         // Routes
         .route("/routes", get(console::routes_get))
+        .route("/routes/validate", post(console::routes_validate_post))
         .route("/routes/reload", post(console::routes_reload_post))
         // Networks
         .route(
@@ -104,12 +105,25 @@ pub fn router(state: AppState) -> Router {
             "/databases/restore",
             post(databases::database_restore_post),
         )
+        .route(
+            "/databases/connection/:app",
+            get(databases::database_connection_get),
+        )
+        // System, mail, and extensions
+        .route("/system", get(system::system_get))
+        .route("/system/sync", post(system::system_sync_post))
+        .route("/system/init", post(system::system_init_post))
+        .route("/mail", get(mail::mail_get))
+        .route("/mail/install", post(mail::mail_install_post))
+        .route("/extensions", get(extensions::extensions_get))
+        .route("/extensions/apply", post(extensions::extensions_apply_post))
         // Settings & tokens
         .route(
             "/settings",
             get(console::settings_get).post(console::settings_update_post),
         )
         .route("/settings/setup", post(console::settings_setup_post))
+        .route("/settings/password", post(console::settings_password_post))
         .route("/settings/tokens", post(console::settings_token_create_post))
         .route(
             "/settings/tokens/:id/revoke",

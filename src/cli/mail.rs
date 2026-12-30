@@ -3,13 +3,12 @@
 use clap::{Args, Subcommand};
 
 use crate::core::context::HostContext;
-use crate::core::errors::{HostctlError, Result};
+use crate::core::errors::Result;
 use crate::mail::{
-    list_mail_manifests, load_mail_manifest, MailDirs, MailInstallOptions, RealMailRuntime,
+    build_mail_manifest, list_mail_manifests, validate_mail_conflicts, MailDirs, MailInstallOptions,
+    MailManifestSpec, RealMailRuntime,
 };
-use crate::manifest::{
-    AppConfig, AppType, MailEngine, MailServerManifest, MailTlsMode, MANIFEST_SCHEMA_VERSION,
-};
+use crate::manifest::MailTlsMode;
 
 /// Mail server management commands.
 #[derive(Debug, Subcommand)]
@@ -85,93 +84,23 @@ fn context_for(global: &crate::cli::GlobalFlags) -> Result<HostContext> {
     }
 }
 
-fn build_manifest(
-    root: &std::path::Path,
-    args: &InstallArgs,
-) -> Result<MailServerManifest> {
-    let existing = match load_mail_manifest(root, &args.name) {
-        Ok(manifest) => Some(manifest),
-        Err(HostctlError::NotFound(_)) => None,
-        Err(e) => return Err(e),
-    };
-
-    let hostname = args
-        .hostname
-        .clone()
-        .or_else(|| existing.as_ref().map(|m| m.hostname.clone()))
-        .ok_or_else(|| {
-            HostctlError::validation("--hostname is required on first mail install".to_string())
-        })?;
-    let domains = if !args.domains.is_empty() {
-        args.domains.clone()
-    } else if let Some(manifest) = &existing {
-        manifest.domains.clone()
-    } else {
-        return Err(HostctlError::validation(
-            "at least one --domain is required on first mail install".to_string(),
-        ));
-    };
-
-    let mut manifest = existing.unwrap_or_else(|| MailServerManifest {
-        base: AppConfig {
-            schema_version: MANIFEST_SCHEMA_VERSION,
-            name: args.name.clone(),
-            app_type: AppType::Mail,
-            enabled: true,
-        },
-        engine: MailEngine::UwuMail,
-        hostname: hostname.clone(),
-        domains: domains.clone(),
-        image: "ghcr.io/minifyx/uwumail-server:latest".to_string(),
-        proxy_port: 8080,
-        networks: vec!["public-web".to_string()],
-        resources: None,
-        managesieve: true,
-        tls_mode: MailTlsMode::Acme,
-        trusted_proxies: Vec::new(),
-        env_file: "deployment.env".to_string(),
-    });
-
-    manifest.base.enabled = true;
-    manifest.hostname = hostname;
-    manifest.domains = domains;
-    if let Some(image) = &args.image {
-        manifest.image = image.clone();
-    }
-    if let Some(mode) = args.tls_mode {
-        manifest.tls_mode = mode.to_mode();
-    }
-    if args.no_managesieve {
-        manifest.managesieve = false;
-    }
-    if !args.trusted_proxies.is_empty() {
-        manifest.trusted_proxies = args.trusted_proxies.clone();
-    }
-    manifest.validate_syntax()?;
-    Ok(manifest)
-}
-
 fn install_cmd(args: InstallArgs, global: crate::cli::GlobalFlags) -> Result<()> {
     let ctx = context_for(&global)?;
-    let manifest = build_manifest(&ctx.root, &args)?;
-    // Fail early with the cross-manifest rules (e.g. duplicate mail server).
-    let discovered = crate::discovery::DiscoveryManager::scan(&ctx.root)?;
-    let owner = discovered
-        .mail_servers
-        .iter()
-        .find(|m| m.base.name == manifest.base.name);
-    if owner.is_none() {
-        if let Some(other) = discovered
-            .mail_servers
-            .iter()
-            .find(|m| m.base.enabled && m.base.name != manifest.base.name)
-        {
-            return Err(HostctlError::validation(format!(
-                "Mail server '{}' conflicts with enabled mail server '{}' (fixed ports 25/465/587/993; SPEC-02.R10)",
-                manifest.base.name, other.base.name
-            )));
-        }
-    }
+    let spec = MailManifestSpec {
+        name: args.name.clone(),
+        hostname: args.hostname.clone(),
+        domains: args.domains.clone(),
+        image: args.image.clone(),
+        tls_mode: args.tls_mode.map(|m| m.to_mode()),
+        managesieve: if args.no_managesieve {
+            Some(false)
+        } else {
+            None
+        },
+        trusted_proxies: args.trusted_proxies.clone(),
+    };
+    let manifest = build_mail_manifest(&ctx.root, &spec)?;
+    validate_mail_conflicts(&ctx.root, &manifest)?;
 
     let runtime = RealMailRuntime::new(ctx.runtime());
     let dirs = MailDirs::default();

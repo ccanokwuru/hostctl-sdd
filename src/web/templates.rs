@@ -90,6 +90,43 @@ pub struct DbRow {
     pub db_name: String,
     pub username: String,
     pub created_at: String,
+    pub host: String,
+    pub port: u16,
+    pub password_masked: String,
+    pub url_masked: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct DoctorCheckRow {
+    pub name: String,
+    pub passed: bool,
+    pub details: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct MailRow {
+    pub name: String,
+    pub enabled: bool,
+    pub hostname: String,
+    pub domains: String,
+    pub engine: String,
+    pub image: String,
+    pub tls_mode: String,
+    pub managesieve: bool,
+    pub trusted_proxies: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct ExtensionRow {
+    pub name: String,
+    pub version: String,
+    pub enabled: bool,
+    pub kind: String,
+    pub description: String,
+    pub image: String,
+    pub internal_port: u16,
+    pub protocol: String,
+    pub networks: String,
 }
 
 #[derive(Debug, Clone)]
@@ -153,12 +190,31 @@ pub struct AppNewTemplate {
     pub error: Option<String>,
     pub kind: String,
     pub name: String,
+    pub enabled: String,
     pub domains: String,
+    pub env: String,
     pub root: String,
     pub index: String,
+    pub www_redirect: String,
+    pub spa: bool,
+    pub compression: bool,
+    pub headers: String,
+    pub subpaths: String,
     pub image: String,
     pub internal_port: u16,
+    pub websocket: bool,
+    pub networks: String,
+    pub database_engine: String,
+    pub database_name: String,
     pub health_path: String,
+    pub health_interval_secs: u32,
+    pub health_timeout_secs: u32,
+    pub health_startup_timeout_secs: u32,
+    pub memory: String,
+    pub cpus: String,
+    pub publish_host_port: bool,
+    pub publish_bind: String,
+    pub env_file: String,
 }
 
 #[derive(Template)]
@@ -193,6 +249,51 @@ pub struct RoutesTemplate {
     pub validation_status: String,
     pub compiled: String,
     pub active: String,
+}
+
+#[derive(Template)]
+#[template(path = "system.html")]
+pub struct SystemTemplate {
+    pub layout: Layout,
+    pub error: Option<String>,
+    pub flash: Option<String>,
+    pub checks: Vec<DoctorCheckRow>,
+    pub all_passed: bool,
+    pub initialized: bool,
+    pub acme_email: String,
+    pub init_email: String,
+    pub init_force: bool,
+}
+
+#[derive(Template)]
+#[template(path = "mail.html")]
+pub struct MailTemplate {
+    pub layout: Layout,
+    pub error: Option<String>,
+    pub flash: Option<String>,
+    pub mail_servers: Vec<MailRow>,
+    pub form_name: String,
+    pub form_hostname: String,
+    pub form_domains: String,
+    pub form_image: String,
+    pub form_tls_mode: String,
+    pub form_managesieve: String,
+    pub form_trusted_proxies: String,
+    pub form_dry_run: bool,
+}
+
+#[derive(Template)]
+#[template(path = "extensions.html")]
+pub struct ExtensionsTemplate {
+    pub layout: Layout,
+    pub error: Option<String>,
+    pub flash: Option<String>,
+    pub extensions: Vec<ExtensionRow>,
+    pub form_extension: String,
+    pub form_name: String,
+    pub form_domains: String,
+    pub form_image: String,
+    pub form_dry_run: bool,
 }
 
 #[derive(Template)]

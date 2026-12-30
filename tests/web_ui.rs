@@ -7,6 +7,7 @@ use std::io::{Cursor, Write};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::body::Body;
@@ -19,10 +20,18 @@ use tempfile::TempDir;
 use tower::ServiceExt;
 
 use hostctl::core::config::{
-    AppConfig, AppType, HostConfig, StaticAppManifest, WwwRedirect, MANIFEST_SCHEMA_VERSION,
+    AppConfig, AppType, HostConfig, StaticAppManifest, WebServiceManifest, WwwRedirect,
+    MANIFEST_SCHEMA_VERSION,
 };
+use hostctl::core::errors::Result as HostctlResult;
 use hostctl::core::fs::write_atomic;
 use hostctl::core::lock::acquire_exclusive_lock;
+use hostctl::database::credentials::{
+    save_credential, save_metadata, DatabasesMetadata, ProvisionedDatabase,
+};
+use hostctl::mail::MailRuntime;
+use hostctl::manifest::{DatabaseEngine, NetworkManifest};
+use hostctl::routing::caddy::MockCaddyCli;
 use hostctl::runtime::{MockContainerRuntimeCli, MockSystemdUserCli};
 use hostctl::security::auth::set_password;
 use hostctl::security::tokens::create_token as create_deploy_token;
@@ -407,6 +416,15 @@ async fn unauthenticated_requests_redirect_or_401_and_headers_are_strict() {
         hostctl::web::assets::IMMUTABLE_CACHE
     );
     assert!(!body_bytes(resp).await.is_empty());
+
+    let resp = h.send(get_request(&urls.logo, &[])).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(
+        resp.headers().get(header::CONTENT_TYPE).unwrap(),
+        "image/svg+xml"
+    );
+    let logo = body_string(resp).await;
+    assert!(logo.contains("<svg"));
 
     let resp = h
         .send(get_request("/assets/0000000000000000/app.css", &[]))
@@ -1121,6 +1139,886 @@ async fn settings_setup_saves_env_mapping_and_masks_secrets() {
     assert_eq!(config.setup.ssh_key, key);
     assert_eq!(config.setup.version, "v1.2.3");
     assert_eq!(config.runtime.kind.as_str(), "podman");
+}
+
+fn form_body(pairs: &[(&str, &str)]) -> String {
+    let mut serializer = url::form_urlencoded::Serializer::new(String::new());
+    for (key, value) in pairs {
+        serializer.append_pair(key, value);
+    }
+    serializer.finish()
+}
+
+fn write_network_manifest(
+    root: &std::path::Path,
+    name: &str,
+    internal: bool,
+) {
+    let dir = root.join("@networks");
+    fs::create_dir_all(&dir).unwrap();
+    let manifest = NetworkManifest {
+        schema_version: MANIFEST_SCHEMA_VERSION,
+        name: name.to_string(),
+        driver: "bridge".to_string(),
+        internal,
+        enabled: true,
+    };
+    let mut content = serde_json::to_vec_pretty(&manifest).unwrap();
+    content.push(b'\n');
+    write_atomic(&dir.join(format!("{}.json", name)), &content).unwrap();
+}
+
+fn write_extension_fixture(root: &std::path::Path, name: &str, enabled: bool) {
+    let dir = root.join("@extensions").join(name);
+    fs::create_dir_all(&dir).unwrap();
+    let manifest = serde_json::json!({
+        "schemaVersion": 1,
+        "name": name,
+        "version": "1.2.3",
+        "description": "Test template",
+        "enabled": enabled,
+        "kind": "service-template",
+        "service": {
+            "image": "docker.io/example/app:1",
+            "internalPort": 3000,
+            "websocket": true,
+            "networks": ["public-web"],
+            "health": { "path": "/healthz" },
+            "resources": { "memory": "128m", "cpus": 0.25 }
+        }
+    });
+    write_atomic(
+        &dir.join("extension.json"),
+        &serde_json::to_vec_pretty(&manifest).unwrap(),
+    )
+    .unwrap();
+}
+
+struct RecordingMailRuntime {
+    pulls: Arc<Mutex<Vec<String>>>,
+    reloads: Arc<Mutex<usize>>,
+    starts: Arc<Mutex<Vec<String>>>,
+}
+
+impl MailRuntime for RecordingMailRuntime {
+    fn pull_image(&self, image: &str) -> HostctlResult<()> {
+        self.pulls.lock().unwrap().push(image.to_string());
+        Ok(())
+    }
+
+    fn daemon_reload(&self) -> HostctlResult<()> {
+        *self.reloads.lock().unwrap() += 1;
+        Ok(())
+    }
+
+    fn start_unit(&self, unit: &str) -> HostctlResult<()> {
+        self.starts.lock().unwrap().push(unit.to_string());
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn app_manifest_generator_writes_full_static_and_service_manifests() {
+    let h = Harness::new();
+    let cookie = h.login().await;
+
+    let resp = h
+        .send(get_request("/apps/new", &[("cookie", &cookie)]))
+        .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let html = body_string(resp).await;
+    for field in [
+        "New app manifest",
+        "name=\"www_redirect\"",
+        "name=\"subpaths\"",
+        "name=\"websocket\"",
+        "name=\"networks\"",
+        "name=\"database_engine\"",
+        "name=\"health_startup_timeout_secs\"",
+        "name=\"publish_host_port\"",
+        "name=\"env_file\"",
+        "name=\"env\"",
+    ] {
+        assert!(html.contains(field), "manifest form missing {field}");
+    }
+    let csrf = extract_csrf(&html);
+
+    // Provision the referenced networks through the UI network manifest
+    // generator, then add a database engine manifest fixture.
+    for (name, internal) in [("public-web", false), ("database", true)] {
+        let mut pairs = vec![("_csrf", csrf.as_str()), ("name", name), ("driver", "bridge")];
+        if internal {
+            pairs.push(("internal", "true"));
+        }
+        let resp = h
+            .send(form_request(
+                "POST",
+                "/networks",
+                &form_body(&pairs),
+                &[("cookie", &cookie)],
+            ))
+            .await;
+        assert_eq!(resp.status(), StatusCode::SEE_OTHER, "create network {name}");
+    }
+    let db_dir = h.root.join("@infrastructure/databases/postgres");
+    fs::create_dir_all(&db_dir).unwrap();
+    let db_manifest = hostctl::database::postgres::default_manifest();
+    let mut db_bytes = serde_json::to_vec_pretty(&db_manifest).unwrap();
+    db_bytes.push(b'\n');
+    write_atomic(&db_dir.join("app.json"), &db_bytes).unwrap();
+
+    let service_body = form_body(&[
+        ("_csrf", csrf.as_str()),
+        ("app_type", "service"),
+        ("name", "api"),
+        ("enabled", "true"),
+        ("domains", "api.example.com"),
+        ("image", "docker.io/library/nginx:alpine"),
+        ("internal_port", "8080"),
+        ("websocket", "true"),
+        ("compression", "true"),
+        ("headers", "X-Frame-Options: DENY\nReferrer-Policy: no-referrer"),
+        ("networks", "public-web=api\ndatabase"),
+        ("database_engine", "postgres"),
+        ("database_name", "api_db"),
+        ("health_path", "/healthz"),
+        ("health_interval_secs", "15"),
+        ("health_timeout_secs", "3"),
+        ("health_startup_timeout_secs", "120"),
+        ("memory", "256m"),
+        ("cpus", "0.75"),
+        ("publish_host_port", "true"),
+        ("publish_bind", "0.0.0.0"),
+        ("env_file", "prod.env"),
+        ("env", "SECRET_TOKEN=super-secret-value\nAPI_URL=https://example.test"),
+    ]);
+    let resp = h
+        .send(form_request(
+            "POST",
+            "/apps",
+            &service_body,
+            &[("cookie", &cookie)],
+        ))
+        .await;
+    assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+    let location = resp
+        .headers()
+        .get(header::LOCATION)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string();
+    assert!(location.starts_with("/apps/api?flash="), "location={location}");
+
+    let manifest_text = fs::read_to_string(h.root.join("@web-services/api/app.json")).unwrap();
+    assert!(
+        !manifest_text.contains("super-secret-value"),
+        "secret must not be written into app.json"
+    );
+    let manifest: WebServiceManifest = serde_json::from_str(&manifest_text).unwrap();
+    assert_eq!(manifest.base.name, "api");
+    assert!(manifest.base.enabled);
+    assert_eq!(manifest.domains, vec!["api.example.com"]);
+    assert_eq!(manifest.image, "docker.io/library/nginx:alpine");
+    assert_eq!(manifest.internal_port, 8080);
+    assert!(manifest.websocket);
+    assert!(manifest.compression);
+    assert_eq!(
+        manifest.headers.get("X-Frame-Options").map(String::as_str),
+        Some("DENY")
+    );
+    assert_eq!(
+        manifest
+            .headers
+            .get("Referrer-Policy")
+            .map(String::as_str),
+        Some("no-referrer")
+    );
+    assert_eq!(manifest.networks.len(), 2);
+    assert!(manifest
+        .networks
+        .iter()
+        .any(|net| net.name == "public-web" && net.alias.as_deref() == Some("api")));
+    assert!(manifest
+        .networks
+        .iter()
+        .any(|net| net.name == "database" && net.alias.is_none()));
+    let database = manifest.database.as_ref().expect("database config");
+    assert_eq!(database.engine, DatabaseEngine::Postgres);
+    assert_eq!(database.name, "api_db");
+    let health = manifest.health.as_ref().expect("health config");
+    assert_eq!(health.path, "/healthz");
+    assert_eq!(health.interval_secs, 15);
+    assert_eq!(health.timeout_secs, 3);
+    assert_eq!(health.startup_timeout_secs, 120);
+    let resources = manifest.resources.as_ref().expect("resources");
+    assert_eq!(resources.memory, "256m");
+    assert!((resources.cpus - 0.75).abs() < 0.001);
+    assert!(manifest.publish_host_port);
+    assert_eq!(manifest.publish_bind, "0.0.0.0");
+    assert_eq!(manifest.env_file, "prod.env");
+
+    let env_path = h.root.join("@web-services/api/prod.env");
+    let env_content = fs::read_to_string(&env_path).unwrap();
+    assert!(env_content.contains("SECRET_TOKEN=super-secret-value"));
+    assert!(env_content.contains("API_URL=https://example.test"));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(&env_path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+
+    let static_body = form_body(&[
+        ("_csrf", csrf.as_str()),
+        ("app_type", "static"),
+        ("name", "site"),
+        ("enabled", "true"),
+        ("domains", "app.example.com"),
+        ("root", "dist"),
+        ("index", "home.html"),
+        ("www_redirect", "to-apex"),
+        ("spa", "true"),
+        ("compression", "true"),
+        ("headers", "X-Frame-Options: DENY"),
+        ("subpaths", "/api=api,stripPrefix,websocket"),
+    ]);
+    let resp = h
+        .send(form_request(
+            "POST",
+            "/apps",
+            &static_body,
+            &[("cookie", &cookie)],
+        ))
+        .await;
+    assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+
+    let static_text = fs::read_to_string(h.root.join("@statics/site/app.json")).unwrap();
+    let site: StaticAppManifest = serde_json::from_str(&static_text).unwrap();
+    assert_eq!(site.base.name, "site");
+    assert!(site.base.enabled);
+    assert_eq!(site.domains, vec!["app.example.com"]);
+    assert_eq!(site.www_redirect, WwwRedirect::ToApex);
+    assert_eq!(site.root, "dist");
+    assert_eq!(site.index, "home.html");
+    assert!(site.spa);
+    assert!(site.compression);
+    assert_eq!(
+        site.headers.get("X-Frame-Options").map(String::as_str),
+        Some("DENY")
+    );
+    assert_eq!(site.subpaths.len(), 1);
+    assert_eq!(site.subpaths[0].path, "/api");
+    assert_eq!(site.subpaths[0].service, "api");
+    assert!(site.subpaths[0].strip_prefix);
+    assert!(site.subpaths[0].websocket);
+    assert!(!h.root.join("@statics/site/deployment.env").exists());
+
+    let registry = fs::read_to_string(h.root.join("@runtime/registry.json")).unwrap();
+    assert!(registry.contains("\"site\""));
+    assert!(registry.contains("\"api\""));
+}
+
+#[tokio::test]
+async fn app_manifest_generator_validates_before_write_and_preserves_form_state() {
+    let h = Harness::new();
+    let cookie = h.login().await;
+    let resp = h
+        .send(get_request("/apps/new", &[("cookie", &cookie)]))
+        .await;
+    let html = body_string(resp).await;
+    let csrf = extract_csrf(&html);
+
+    let first = form_body(&[
+        ("_csrf", csrf.as_str()),
+        ("app_type", "static"),
+        ("name", "site-one"),
+        ("domains", "shared.example.com"),
+        ("root", "."),
+        ("index", "index.html"),
+        ("www_redirect", "none"),
+        ("compression", "true"),
+    ]);
+    let resp = h
+        .send(form_request(
+            "POST",
+            "/apps",
+            &first,
+            &[("cookie", &cookie)],
+        ))
+        .await;
+    assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+
+    // Duplicate domain conflict fails before creating the directory and never
+    // echoes the submitted environment secret back into the form.
+    let duplicate = form_body(&[
+        ("_csrf", csrf.as_str()),
+        ("app_type", "static"),
+        ("name", "site-two"),
+        ("domains", "shared.example.com"),
+        ("root", "public"),
+        ("index", "main.html"),
+        ("www_redirect", "none"),
+        ("compression", "true"),
+        ("env", "SECRET=topsecret-value"),
+    ]);
+    let resp = h
+        .send(form_request(
+            "POST",
+            "/apps",
+            &duplicate,
+            &[("cookie", &cookie)],
+        ))
+        .await;
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    let html = body_string(resp).await;
+    assert!(!html.contains("topsecret-value"), "secret echoed in error page");
+    assert!(html.contains("value=\"site-two\""));
+    assert!(html.contains("value=\"public\""));
+    assert!(html.contains("value=\"main.html\""));
+    assert!(html.contains("name=\"env\""));
+    assert!(!h.root.join("@statics/site-two").exists());
+
+    // Malformed headers are rejected without writing.
+    let bad_header = form_body(&[
+        ("_csrf", csrf.as_str()),
+        ("app_type", "static"),
+        ("name", "site-three"),
+        ("domains", "three.example.com"),
+        ("root", "."),
+        ("index", "index.html"),
+        ("headers", "not-a-header"),
+    ]);
+    let resp = h
+        .send(form_request(
+            "POST",
+            "/apps",
+            &bad_header,
+            &[("cookie", &cookie)],
+        ))
+        .await;
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    let html = body_string(resp).await;
+    assert!(html.contains("Invalid header"));
+    assert!(!h.root.join("@statics/site-three").exists());
+
+    // Invalid env keys are rejected and their values are not echoed.
+    let bad_env = form_body(&[
+        ("_csrf", csrf.as_str()),
+        ("app_type", "static"),
+        ("name", "site-four"),
+        ("domains", "four.example.com"),
+        ("root", "."),
+        ("index", "index.html"),
+        ("env", "BAD-KEY=hidden-value"),
+    ]);
+    let resp = h
+        .send(form_request(
+            "POST",
+            "/apps",
+            &bad_env,
+            &[("cookie", &cookie)],
+        ))
+        .await;
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    let html = body_string(resp).await;
+    assert!(!html.contains("hidden-value"));
+    assert!(!h.root.join("@statics/site-four").exists());
+
+    // Subpath references are checked against existing services before write.
+    let bad_subpath = form_body(&[
+        ("_csrf", csrf.as_str()),
+        ("app_type", "static"),
+        ("name", "site-five"),
+        ("domains", "five.example.com"),
+        ("root", "."),
+        ("index", "index.html"),
+        ("subpaths", "/api=missing,stripPrefix"),
+    ]);
+    let resp = h
+        .send(form_request(
+            "POST",
+            "/apps",
+            &bad_subpath,
+            &[("cookie", &cookie)],
+        ))
+        .await;
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    let html = body_string(resp).await;
+    assert!(html.contains("unknown service"));
+    assert!(!h.root.join("@statics/site-five").exists());
+}
+
+#[tokio::test]
+async fn system_init_routes_validate_and_password_change_guards() {
+    let temp = TempDir::new().unwrap();
+    let root = temp.path().to_path_buf();
+    setup_root(&root);
+    set_password(&root, "admin", "correct-horse-battery").unwrap();
+    let config = HostConfig::default();
+    let caddy = Arc::new(MockCaddyCli::new());
+    let units_dir = root.join("ui-units");
+    let state = AppState::new(root.clone(), &config)
+        .unwrap()
+        .with_caddy_cli(caddy.clone())
+        .with_systemd_user_dir(units_dir.clone());
+    let app = router(state.clone());
+    let h = Harness {
+        temp,
+        root,
+        state,
+        app,
+    };
+    let cookie = h.login().await;
+
+    let resp = h
+        .send(get_request("/system", &[("cookie", &cookie)]))
+        .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let html = body_string(resp).await;
+    assert!(html.contains("Prerequisite checks"));
+    assert!(html.contains("Initialization"));
+    let csrf = extract_csrf(&html);
+
+    // Already initialized without force -> 409.
+    let resp = h
+        .send(form_request(
+            "POST",
+            "/system/init",
+            &form_body(&[("_csrf", csrf.as_str())]),
+            &[("cookie", &cookie)],
+        ))
+        .await;
+    assert_eq!(resp.status(), StatusCode::CONFLICT);
+
+    // Forced init requires the typed confirmation.
+    let resp = h
+        .send(form_request(
+            "POST",
+            "/system/init",
+            &form_body(&[
+                ("_csrf", csrf.as_str()),
+                ("force", "true"),
+                ("confirm", "wrong"),
+            ]),
+            &[("cookie", &cookie)],
+        ))
+        .await;
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    assert!(!units_dir.join("hostctl-ui.service").exists());
+
+    let resp = h
+        .send(form_request(
+            "POST",
+            "/system/init",
+            &form_body(&[
+                ("_csrf", csrf.as_str()),
+                ("force", "true"),
+                ("confirm", "init"),
+            ]),
+            &[("cookie", &cookie)],
+        ))
+        .await;
+    assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+    assert!(units_dir.join("hostctl-ui.socket").is_file());
+    assert!(units_dir.join("hostctl-ui.service").is_file());
+    assert!(h.root.join("@config/Caddyfile").is_file());
+    assert!(h.root.join("@networks/public-web.json").is_file());
+    assert!(h.root.join("@networks/database.json").is_file());
+    assert!(h.root.join("@networks/internal.json").is_file());
+
+    // Validate-only runs Caddy validation on staging and never reloads.
+    let resp = h
+        .send(form_request(
+            "POST",
+            "/routes/validate",
+            "",
+            &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        ))
+        .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let html = body_string(resp).await;
+    assert!(html.contains("Routes validation succeeded"));
+    assert_eq!(caddy.validate_calls().len(), 1);
+    assert_eq!(caddy.reload_call_count(), 0);
+
+    caddy.fail_next_validations(1);
+    let resp = h
+        .send(form_request(
+            "POST",
+            "/routes/validate",
+            "",
+            &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        ))
+        .await;
+    assert_eq!(resp.status(), StatusCode::BAD_GATEWAY);
+    let html = body_string(resp).await;
+    assert!(html.contains("mock caddy validate failure"));
+    assert_eq!(caddy.validate_calls().len(), 2);
+    assert_eq!(caddy.reload_call_count(), 0);
+
+    // Password change requires the current password and confirmation.
+    let new_secret = "new-admin-secret-123";
+    let resp = h
+        .send(form_request(
+            "POST",
+            "/settings/password",
+            &form_body(&[
+                ("_csrf", csrf.as_str()),
+                ("current_password", "wrong-current"),
+                ("new_password", new_secret),
+                ("confirm_password", new_secret),
+            ]),
+            &[("cookie", &cookie)],
+        ))
+        .await;
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    let html = body_string(resp).await;
+    assert!(!html.contains(new_secret), "new password echoed in HTML");
+
+    let resp = h
+        .send(form_request(
+            "POST",
+            "/settings/password",
+            &form_body(&[
+                ("_csrf", csrf.as_str()),
+                ("current_password", "correct-horse-battery"),
+                ("new_password", new_secret),
+                ("confirm_password", "different-secret-456"),
+            ]),
+            &[("cookie", &cookie)],
+        ))
+        .await;
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+
+    let resp = h
+        .send(form_request(
+            "POST",
+            "/settings/password",
+            &form_body(&[
+                ("_csrf", csrf.as_str()),
+                ("current_password", "correct-horse-battery"),
+                ("new_password", new_secret),
+                ("confirm_password", new_secret),
+            ]),
+            &[("cookie", &cookie)],
+        ))
+        .await;
+    assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+
+    let resp = h
+        .send(form_request(
+            "POST",
+            "/login",
+            "username=admin&password=correct-horse-battery",
+            &[],
+        ))
+        .await;
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    let resp = h
+        .send(form_request(
+            "POST",
+            "/login",
+            &form_body(&[
+                ("username", "admin"),
+                ("password", new_secret),
+            ]),
+            &[],
+        ))
+        .await;
+    assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+}
+
+#[tokio::test]
+async fn mail_install_dry_run_confirmation_and_materialization() {
+    let temp = TempDir::new().unwrap();
+    let root = temp.path().to_path_buf();
+    setup_root(&root);
+    set_password(&root, "admin", "correct-horse-battery").unwrap();
+    let pulls = Arc::new(Mutex::new(Vec::new()));
+    let reloads = Arc::new(Mutex::new(0usize));
+    let starts = Arc::new(Mutex::new(Vec::new()));
+    let runtime = RecordingMailRuntime {
+        pulls: pulls.clone(),
+        reloads: reloads.clone(),
+        starts: starts.clone(),
+    };
+    let config = HostConfig::default();
+    let units_dir = root.join("mail-units");
+    let state = AppState::new(root.clone(), &config)
+        .unwrap()
+        .with_mail_runtime(Box::new(runtime))
+        .with_systemd_user_dir(units_dir.clone());
+    let app = router(state.clone());
+    let h = Harness {
+        temp,
+        root,
+        state,
+        app,
+    };
+    let cookie = h.login().await;
+    let resp = h.send(get_request("/mail", &[("cookie", &cookie)])).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let html = body_string(resp).await;
+    assert!(html.contains("Mail Servers"));
+    let csrf = extract_csrf(&html);
+
+    let manifest_path = h.root.join("@infrastructure/mail/uwu/app.json");
+    let dry_body = form_body(&[
+        ("_csrf", csrf.as_str()),
+        ("name", "uwu"),
+        ("hostname", "mail.example.com"),
+        ("domains", "example.com"),
+        ("tls_mode", "acme"),
+        ("managesieve", "true"),
+        ("dry_run", "true"),
+    ]);
+    let resp = h
+        .send(form_request(
+            "POST",
+            "/mail/install",
+            &dry_body,
+            &[("cookie", &cookie)],
+        ))
+        .await;
+    assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+    let location = resp
+        .headers()
+        .get(header::LOCATION)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string();
+    assert!(location.contains("/mail?flash="));
+    assert!(location.contains("DRY"));
+    assert!(!manifest_path.exists());
+    assert!(!units_dir.join("hostctl-mail-uwu.service").exists());
+    assert!(pulls.lock().unwrap().is_empty());
+    assert!(starts.lock().unwrap().is_empty());
+    assert_eq!(*reloads.lock().unwrap(), 0);
+
+    let unconfirmed = form_body(&[
+        ("_csrf", csrf.as_str()),
+        ("name", "uwu"),
+        ("hostname", "mail.example.com"),
+        ("domains", "example.com"),
+    ]);
+    let resp = h
+        .send(form_request(
+            "POST",
+            "/mail/install",
+            &unconfirmed,
+            &[("cookie", &cookie)],
+        ))
+        .await;
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    assert!(body_string(resp).await.contains("confirm"));
+    assert!(!manifest_path.exists());
+    assert!(pulls.lock().unwrap().is_empty());
+
+    let install_body = form_body(&[
+        ("_csrf", csrf.as_str()),
+        ("name", "uwu"),
+        ("hostname", "mail.example.com"),
+        ("domains", "example.com,two.example.com"),
+        ("tls_mode", "acme"),
+        ("managesieve", "true"),
+        ("trusted_proxies", "127.0.0.1/32"),
+        ("confirm", "install"),
+    ]);
+    let resp = h
+        .send(form_request(
+            "POST",
+            "/mail/install",
+            &install_body,
+            &[("cookie", &cookie)],
+        ))
+        .await;
+    assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+    assert!(manifest_path.is_file());
+    let mail: hostctl::manifest::MailServerManifest =
+        serde_json::from_str(&fs::read_to_string(&manifest_path).unwrap()).unwrap();
+    assert_eq!(mail.base.name, "uwu");
+    assert_eq!(mail.hostname, "mail.example.com");
+    assert_eq!(mail.domains, vec!["example.com", "two.example.com"]);
+    assert_eq!(mail.tls_mode, hostctl::manifest::MailTlsMode::Acme);
+    assert!(mail.managesieve);
+    assert_eq!(mail.trusted_proxies, vec!["127.0.0.1/32"]);
+    let env_path = h.root.join("@infrastructure/mail/uwu/deployment.env");
+    assert!(env_path.is_file());
+    assert_eq!(fs::read(&env_path).unwrap(), b"");
+    assert!(h.root.join("@infrastructure/mail/uwu/config.toml").is_file());
+    assert!(units_dir.join("hostctl-mail-uwu.service").is_file());
+    assert_eq!(pulls.lock().unwrap().len(), 1);
+    assert_eq!(*reloads.lock().unwrap(), 1);
+    assert_eq!(starts.lock().unwrap().len(), 1);
+
+    let resp = h.send(get_request("/mail", &[("cookie", &cookie)])).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let html = body_string(resp).await;
+    assert!(html.contains("mail.example.com"));
+    assert!(html.contains("example.com"));
+}
+
+#[tokio::test]
+async fn extension_apply_dry_run_materialization_and_database_connection_masking() {
+    let h = Harness::new();
+    write_network_manifest(&h.root, "public-web", false);
+    write_extension_fixture(&h.root, "demo", true);
+    let cookie = h.login().await;
+
+    let resp = h
+        .send(get_request("/extensions", &[("cookie", &cookie)]))
+        .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let html = body_string(resp).await;
+    assert!(html.contains("Extensions"));
+    assert!(html.contains("demo"));
+    let csrf = extract_csrf(&html);
+
+    let dry_body = form_body(&[
+        ("_csrf", csrf.as_str()),
+        ("extension", "demo"),
+        ("name", "demo-dry"),
+        ("domains", "demo.example.com"),
+        ("dry_run", "true"),
+    ]);
+    let resp = h
+        .send(form_request(
+            "POST",
+            "/extensions/apply",
+            &dry_body,
+            &[("cookie", &cookie)],
+        ))
+        .await;
+    assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+    assert!(!h.root.join("@web-services/demo-dry").exists());
+
+    let apply_body = form_body(&[
+        ("_csrf", csrf.as_str()),
+        ("extension", "demo"),
+        ("name", "demo-app"),
+        ("domains", "demo.example.com"),
+    ]);
+    let resp = h
+        .send(form_request(
+            "POST",
+            "/extensions/apply",
+            &apply_body,
+            &[("cookie", &cookie)],
+        ))
+        .await;
+    assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+    let manifest_path = h.root.join("@web-services/demo-app/app.json");
+    assert!(manifest_path.is_file());
+    let manifest: WebServiceManifest =
+        serde_json::from_str(&fs::read_to_string(&manifest_path).unwrap()).unwrap();
+    assert_eq!(manifest.base.name, "demo-app");
+    assert_eq!(manifest.domains, vec!["demo.example.com"]);
+    assert_eq!(manifest.image, "docker.io/example/app:1");
+    assert_eq!(manifest.internal_port, 3000);
+    assert!(manifest.websocket);
+    let env_path = h.root.join("@web-services/demo-app/deployment.env");
+    assert!(env_path.is_file());
+    assert_eq!(fs::read(&env_path).unwrap(), b"");
+
+    // Re-applying to an existing service name is rejected before writes.
+    let resp = h
+        .send(form_request(
+            "POST",
+            "/extensions/apply",
+            &apply_body,
+            &[("cookie", &cookie)],
+        ))
+        .await;
+    assert_eq!(resp.status(), StatusCode::CONFLICT);
+
+    // Provisioned database credentials are masked in HTML and API by default
+    // and revealed only on explicit request, always with no-store.
+    let mut meta = DatabasesMetadata::default();
+    meta.databases.insert(
+        "api".to_string(),
+        ProvisionedDatabase {
+            engine: DatabaseEngine::Postgres,
+            db_name: "api_db".to_string(),
+            username: "api_user".to_string(),
+            created_at: "2026-12-30T00:00:00Z".to_string(),
+        },
+    );
+    save_metadata(&h.root, &meta).unwrap();
+    save_credential(&h.root, "api", "s3cr3t-password").unwrap();
+
+    let resp = h
+        .send(get_request("/databases", &[("cookie", &cookie)]))
+        .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let html = body_string(resp).await;
+    assert!(html.contains("api_db"));
+    assert!(html.contains("********"));
+    assert!(!html.contains("s3cr3t-password"));
+
+    let resp = h
+        .send(get_request(
+            "/databases/connection/api",
+            &[("cookie", &cookie)],
+        ))
+        .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(
+        resp.headers().get(header::CACHE_CONTROL).unwrap(),
+        "no-store"
+    );
+    let body = body_string(resp).await;
+    assert!(body.contains("\"masked\":true"));
+    assert!(body.contains("api_db"));
+    assert!(!body.contains("s3cr3t-password"));
+
+    let resp = h
+        .send(get_request(
+            "/databases/connection/api?reveal=1",
+            &[("cookie", &cookie)],
+        ))
+        .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(
+        resp.headers().get(header::CACHE_CONTROL).unwrap(),
+        "no-store"
+    );
+    let body = body_string(resp).await;
+    assert!(body.contains("\"masked\":false"));
+    assert!(body.contains("s3cr3t-password"));
+
+    let resp = h
+        .send(get_request(
+            "/databases/connection/missing",
+            &[("cookie", &cookie)],
+        ))
+        .await;
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        resp.headers().get(header::CACHE_CONTROL).unwrap(),
+        "no-store"
+    );
+
+    let drop_body = form_body(&[
+        ("_csrf", csrf.as_str()),
+        ("app", "api"),
+        ("engine", "postgres"),
+        ("confirm", "wrong"),
+    ]);
+    let resp = h
+        .send(form_request(
+            "POST",
+            "/databases/drop",
+            &drop_body,
+            &[("cookie", &cookie)],
+        ))
+        .await;
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    let body = body_string(resp).await;
+    assert!(body.contains("confirmation") || body.contains("confirm"));
+    assert!(!body.contains("s3cr3t-password"));
+    assert!(h.root.join("@runtime/databases.json").is_file());
 }
 
 #[tokio::test]

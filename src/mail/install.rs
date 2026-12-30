@@ -13,7 +13,9 @@ use crate::mail::runtime::MailRuntime;
 use crate::mail::{
     check_mail_networks, container_name, ensure_public_web_network, mail_infra_dir, unit_filename,
 };
-use crate::manifest::MailServerManifest;
+use crate::manifest::{
+    AppConfig, AppType, MailEngine, MailServerManifest, MailTlsMode, MANIFEST_SCHEMA_VERSION,
+};
 use crate::units::renderer::{render_mail_service_unit, render_network_unit};
 use crate::database::timer::systemd_user_dir;
 
@@ -35,6 +37,107 @@ impl Default for MailDirs {
 #[derive(Debug, Clone, Default)]
 pub struct MailInstallOptions {
     pub dry_run: bool,
+}
+
+/// Inputs shared by CLI `mail install` and the Web UI form.
+#[derive(Debug, Clone, Default)]
+pub struct MailManifestSpec {
+    pub name: String,
+    pub hostname: Option<String>,
+    pub domains: Vec<String>,
+    pub image: Option<String>,
+    pub tls_mode: Option<MailTlsMode>,
+    pub managesieve: Option<bool>,
+    pub trusted_proxies: Vec<String>,
+}
+
+/// Build a mail manifest from an existing install (if any) plus overrides.
+///
+/// Shared by `hostctl mail install` and `POST /mail/install`.
+pub fn build_mail_manifest(root: &Path, spec: &MailManifestSpec) -> Result<MailServerManifest> {
+    let existing = match load_mail_manifest(root, &spec.name) {
+        Ok(manifest) => Some(manifest),
+        Err(HostctlError::NotFound(_)) => None,
+        Err(e) => return Err(e),
+    };
+
+    let hostname = spec
+        .hostname
+        .clone()
+        .filter(|v| !v.trim().is_empty())
+        .or_else(|| existing.as_ref().map(|m| m.hostname.clone()))
+        .ok_or_else(|| {
+            HostctlError::validation("--hostname is required on first mail install".to_string())
+        })?;
+    let domains = if !spec.domains.is_empty() {
+        spec.domains.clone()
+    } else if let Some(manifest) = &existing {
+        manifest.domains.clone()
+    } else {
+        return Err(HostctlError::validation(
+            "at least one --domain is required on first mail install".to_string(),
+        ));
+    };
+
+    let mut manifest = existing.unwrap_or_else(|| MailServerManifest {
+        base: AppConfig {
+            schema_version: MANIFEST_SCHEMA_VERSION,
+            name: spec.name.clone(),
+            app_type: AppType::Mail,
+            enabled: true,
+        },
+        engine: MailEngine::UwuMail,
+        hostname: hostname.clone(),
+        domains: domains.clone(),
+        image: "ghcr.io/minifyx/uwumail-server:latest".to_string(),
+        proxy_port: 8080,
+        networks: vec!["public-web".to_string()],
+        resources: None,
+        managesieve: true,
+        tls_mode: MailTlsMode::Acme,
+        trusted_proxies: Vec::new(),
+        env_file: "deployment.env".to_string(),
+    });
+
+    manifest.base.enabled = true;
+    manifest.hostname = hostname;
+    manifest.domains = domains;
+    if let Some(image) = spec.image.as_ref().map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        manifest.image = image.to_string();
+    }
+    if let Some(mode) = spec.tls_mode {
+        manifest.tls_mode = mode;
+    }
+    if let Some(managesieve) = spec.managesieve {
+        manifest.managesieve = managesieve;
+    }
+    if !spec.trusted_proxies.is_empty() {
+        manifest.trusted_proxies = spec.trusted_proxies.clone();
+    }
+    manifest.validate_syntax()?;
+    Ok(manifest)
+}
+
+/// Reject installing a second enabled mail server (fixed ports, SPEC-02.R10).
+pub fn validate_mail_conflicts(root: &Path, manifest: &MailServerManifest) -> Result<()> {
+    let discovered = crate::discovery::DiscoveryManager::scan(root)?;
+    let owner = discovered
+        .mail_servers
+        .iter()
+        .find(|m| m.base.name == manifest.base.name);
+    if owner.is_none() {
+        if let Some(other) = discovered
+            .mail_servers
+            .iter()
+            .find(|m| m.base.enabled && m.base.name != manifest.base.name)
+        {
+            return Err(HostctlError::validation(format!(
+                "Mail server '{}' conflicts with enabled mail server '{}' (fixed ports 25/465/587/993; SPEC-02.R10)",
+                manifest.base.name, other.base.name
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// Result of `mail install`.

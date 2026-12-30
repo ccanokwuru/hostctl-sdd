@@ -5,16 +5,17 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use axum::extract::{Form, Path as AxumPath, Query, State};
-use axum::http::StatusCode;
-use axum::response::Response;
+use axum::http::{header, HeaderValue, StatusCode};
+use axum::response::{IntoResponse, Response};
 use axum::Extension;
+use serde::Deserialize;
 
 use crate::core::errors::{HostctlError, Result};
 use crate::database::backup::{backup_engine, restore_engine};
 use crate::database::guard::validate_confirmation;
 use crate::database::install::{install_engine, InstallOptions};
 use crate::database::provision::{
-    create_app_database, drop_app_database, list_inventory, ProvisionOptions,
+    connection_info, create_app_database, drop_app_database, list_inventory, ProvisionOptions,
 };
 use crate::database::runtime::RealDatabaseRuntime;
 use crate::database::{
@@ -83,12 +84,22 @@ fn collect_databases(
         .map(|inv| {
             inv.databases
                 .into_iter()
-                .map(|db| DbRow {
-                    app: db.app,
-                    engine: db.engine.as_str().to_string(),
-                    db_name: db.db_name,
-                    username: db.username,
-                    created_at: db.created_at,
+                .map(|db| {
+                    let conn = connection_info(state.root(), &db.app, false).ok();
+                    DbRow {
+                        app: db.app,
+                        engine: db.engine.as_str().to_string(),
+                        db_name: db.db_name,
+                        username: db.username,
+                        created_at: db.created_at,
+                        host: conn.as_ref().map(|c| c.host.clone()).unwrap_or_default(),
+                        port: conn.as_ref().map(|c| c.port).unwrap_or(0),
+                        password_masked: conn
+                            .as_ref()
+                            .map(|c| c.password.clone())
+                            .unwrap_or_else(|| "********".to_string()),
+                        url_masked: conn.map(|c| c.url).unwrap_or_default(),
+                    }
                 })
                 .collect()
         })
@@ -292,7 +303,10 @@ pub async fn database_create_post(
         let config = state.load_config()?;
         let runtime = RealDatabaseRuntime::new(config.runtime.resolve());
         let options = ProvisionOptions {
-            db_name: None,
+            db_name: form
+                .get("db_name")
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty()),
             write_env: form_bool(&form, "write_env"),
             dry_run: false,
         };
@@ -340,6 +354,62 @@ pub async fn database_drop_post(
     })();
     drop(lock);
     finish_mutation(&state, &session, "db.drop", &app, result).await
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct ConnectionQuery {
+    pub reveal: Option<String>,
+}
+
+pub async fn database_connection_get(
+    State(state): State<AppState>,
+    Extension(session): Extension<Session>,
+    AxumPath(app): AxumPath<String>,
+    Query(query): Query<ConnectionQuery>,
+) -> Response {
+    let reveal = query
+        .reveal
+        .as_deref()
+        .map(|v| v.trim().to_ascii_lowercase())
+        .map(|v| matches!(v.as_str(), "1" | "true" | "yes"))
+        .unwrap_or(false);
+    let result = connection_info(state.root(), &app, reveal);
+    let mut response = match result {
+        Ok(info) => {
+            if reveal {
+                audit_ui(
+                    state.root(),
+                    &session,
+                    "db.connection.reveal",
+                    &app,
+                    "ok",
+                );
+            }
+            axum::Json(info).into_response()
+        }
+        Err(err) => {
+            if reveal {
+                audit_ui(
+                    state.root(),
+                    &session,
+                    "db.connection.reveal",
+                    &app,
+                    "failure",
+                );
+            }
+            let status = error_status(&err);
+            (
+                status,
+                axum::Json(serde_json::json!({ "error": err.to_string() })),
+            )
+                .into_response()
+        }
+    };
+    // Connection details may contain secrets on explicit reveal.
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
 }
 
 pub async fn database_restore_post(

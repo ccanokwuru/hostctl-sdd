@@ -15,6 +15,7 @@ use crate::core::errors::{HostctlError, Result};
 use crate::core::fs::{ensure_dir_default, write_atomic};
 use crate::discovery::DiscoveryManager;
 use crate::manifest::validate_network_name;
+use crate::security::auth::{set_password, verify_user};
 use crate::security::session::Session;
 use crate::security::tokens::{create_token, list_tokens, revoke_token, scopes_for_apps};
 use crate::web::handlers::{
@@ -26,7 +27,7 @@ use crate::web::sync::{reload_routes, sync_root};
 use crate::web::templates::{
     NetworksTemplate, NetworkRow, RoutesTemplate, SettingsTemplate, TokenRow,
 };
-use crate::routing::{active_routes_path, compile_routes_from_root};
+use crate::routing::{active_routes_path, compile_routes_from_root, validate_routes};
 
 async fn render_routes(
     state: &AppState,
@@ -70,6 +71,60 @@ pub async fn routes_get(
     Query(query): Query<FlashQuery>,
 ) -> Response {
     render_routes(&state, &session, None, query.flash, StatusCode::OK).await
+}
+
+pub async fn routes_validate_post(
+    State(state): State<AppState>,
+    Extension(session): Extension<Session>,
+) -> Response {
+    let _guard = state.begin_mutation();
+    let lock = match try_lock(&state, "validate routes") {
+        Ok(lock) => lock,
+        Err(err) => {
+            let status = error_status(&err);
+            return render_routes(
+                &state,
+                &session,
+                Some(err.to_string()),
+                None,
+                status,
+            )
+            .await;
+        }
+    };
+    let result: Result<()> = async {
+        let root = state.root().to_path_buf();
+        let compiled = compile_routes_from_root(&root)?;
+        let caddy = state.caddy_cli()?;
+        validate_routes(&root, &compiled, caddy.as_ref()).await?;
+        Ok(())
+    }
+    .await;
+    drop(lock);
+    match result {
+        Ok(()) => {
+            audit_ui(state.root(), &session, "routes.validate", "routes.caddy", "ok");
+            render_routes(
+                &state,
+                &session,
+                None,
+                Some("Routes validation succeeded (active routes unchanged)".to_string()),
+                StatusCode::OK,
+            )
+            .await
+        }
+        Err(err) => {
+            audit_ui(
+                state.root(),
+                &session,
+                "routes.validate",
+                "routes.caddy",
+                "failure",
+            );
+            let status = error_status(&err);
+            render_routes(&state, &session, Some(err.to_string()), None, status).await
+        }
+    }
 }
 
 pub async fn routes_reload_post(
@@ -598,6 +653,99 @@ pub async fn settings_setup_post(
             audit_ui(state.root(), &session, "settings.setup.update", "host.json", "failure");
             let status = error_status(&err);
             render_settings(&state, &session, Some(err.to_string()), None, None, status).await
+        }
+    }
+}
+
+pub async fn settings_password_post(
+    State(state): State<AppState>,
+    Extension(session): Extension<Session>,
+    Form(form): Form<HashMap<String, String>>,
+) -> Response {
+    let current = form
+        .get("current_password")
+        .cloned()
+        .unwrap_or_default();
+    let new_password = form
+        .get("new_password")
+        .cloned()
+        .unwrap_or_default();
+    let confirm = form
+        .get("confirm_password")
+        .cloned()
+        .unwrap_or_default();
+
+    let _guard = state.begin_mutation();
+    let lock = match try_lock(&state, "change admin password") {
+        Ok(lock) => lock,
+        Err(err) => {
+            let status = error_status(&err);
+            return render_settings(
+                &state,
+                &session,
+                Some(err.to_string()),
+                None,
+                None,
+                status,
+            )
+            .await;
+        }
+    };
+
+    let root = state.root().to_path_buf();
+    let username = session.username.clone();
+    let result = tokio::task::spawn_blocking(move || -> Result<()> {
+        if current.is_empty() {
+            return Err(HostctlError::validation("Current password is required"));
+        }
+        if new_password != confirm {
+            return Err(HostctlError::validation(
+                "New password and confirmation do not match",
+            ));
+        }
+        if !verify_user(&root, &username, &current)? {
+            return Err(HostctlError::validation("Current password is incorrect"));
+        }
+        set_password(&root, &username, &new_password)
+    })
+    .await
+    .unwrap_or_else(|e| {
+        Err(HostctlError::io_error(format!(
+            "Password change task failed: {}",
+            e
+        )))
+    });
+    drop(lock);
+
+    match result {
+        Ok(()) => {
+            audit_ui(
+                state.root(),
+                &session,
+                "auth.password",
+                &session.username,
+                "ok",
+            );
+            redirect_flash("/settings", "Admin password updated")
+        }
+        Err(err) => {
+            audit_ui(
+                state.root(),
+                &session,
+                "auth.password",
+                &session.username,
+                "failure",
+            );
+            let status = error_status(&err);
+            render_settings(
+                &state,
+                &session,
+                Some(err.to_string()),
+                None,
+                None,
+                status,
+            )
+            .await
         }
     }
 }

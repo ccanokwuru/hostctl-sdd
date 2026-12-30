@@ -1,0 +1,564 @@
+.TH HOSTCTL 1 "December 2026" "hostctl 0.1.0" "User Commands"
+.SH NAME
+hostctl \- lightweight VPS management tool for rootless containers, systemd units, and Caddy routing
+.SH SYNOPSIS
+.B hostctl
+[\fIGLOBAL OPTIONS\fR]
+.I COMMAND
+[\fIARGS\fR]
+.SH DESCRIPTION
+.B hostctl
+is a single Rust binary that combines a CLI and a socket-activated web UI for
+managing containerized workloads on a resource-constrained Linux VPS
+(target: 1 vCPU, 1 GB RAM, 25 GB SSD).
+It uses a rootless OCI runtime (Podman by default or Docker), native
+.B systemd
+user units, structured Caddy routing, and optional shared PostgreSQL or
+MariaDB engines.
+.PP
+Manifests under the host root (default
+.IR /opt/host )
+are the source of truth.
+Commands validate manifests, rebuild the derived registry, render systemd
+units, deploy static sites and services, and manage databases, mail, and
+extensions.
+.PP
+\fBhostctl\fR is currently in
+.B v0.1 preview
+(Phases 0\(en5 implemented; Phase 6 release hardening is in progress).
+Several command groups are stubs that return
+.B Unsupported
+with exit status 1; see
+.B PREVIEW STATUS
+below.
+.SH GLOBAL OPTIONS
+Global options are accepted before or after any subcommand.
+.TP
+.BR \-\-root " " \fIPATH\fR
+Override the host root directory.
+The default is the value of
+.BR HOSTCTL_ROOT ,
+or
+.I /opt/host
+if unset.
+.TP
+.B \-\-json
+Print machine-readable JSON on stdout.
+Errors are printed to stderr as
+.BR {"error":"...","exit_code":N} .
+.TP
+.B \-\-dry\-run
+Show what would be done without mutating state.
+Not honored by every command; see the per-command notes and
+.B PREVIEW STATUS
+below.
+.TP
+.B \-\-yes
+Assume yes for destructive command confirmations.
+.TP
+.BR \-\-lock\-timeout " " \fISECS\fR
+Seconds to wait for the exclusive host lock (default: 5).
+.TP
+.BR \-v ", " \-\-verbose
+Increase verbosity.
+.B \-v
+sets info,
+.B \-vv
+debug, and
+.B \-vvv
+trace.
+.TP
+.BR \-h ", " \-\-help
+Print help.
+.TP
+.BR \-V ", " \-\-version
+Print the version.
+.SH COMMANDS
+.SS system
+.TP
+.B system init
+.RB [ \-\-email " " \fIEMAIL\fR ]
+.RB [ \-\-force ]
+Create the
+.I @
+directory tree, default networks
+.RB ( public\-web ", " database ", " internal ),
+the base
+.IR @config/Caddyfile ,
+.IR @config/host.json ,
+and install
+.IR hostctl\-ui.socket / hostctl\-ui.service
+on Unix hosts.
+The email defaults to
+.IR admin@example.com .
+.B \-\-force
+overwrites existing config, network, and Caddyfile files.
+Does not check lingering or install a Caddy service, and ignores
+.BR \-\-dry\-run .
+.TP
+.B system doctor
+.RB [ \-\-verbose ]
+Check the configured OCI runtime and version (Podman 4.9+ or Docker 20.10+),
+.BR "systemctl \-\-user" ,
+lingering,
+.BR net.ipv4.ip_unprivileged_port_start " <= 25" ,
+swap (at least 1 GB), disk space, journald
+.BR SystemMaxUse=100M ,
+and UFW rules.
+Prints per-check details and exits 1 if any check fails.
+.B \-\-json
+returns
+.BR {checks:[{name,passed,details}],all_passed} .
+Ignores
+.BR \-\-dry\-run .
+.TP
+.B system sync
+.RB [ \-\-dry\-run ]
+Scan and validate manifests and conflicts, rebuild
+.IR @runtime/registry.json ,
+stage
+.IR routes.caddy ,
+and validate, swap, and reload Caddy.
+It does not install or start application, database, mail, or Caddy units.
+With
+.BR \-\-dry\-run ,
+only discovered counts are printed.
+.PP
+JSON output includes
+.BR networks ", " databases ", " statics ", " services ", "
+.BR mailServers ", " routesStaged ", " caddyReloaded ", and
+.BR caddyError .
+.SS apps
+.TP
+.B apps scan
+.RB [ \-\-format " " table | json | yaml ]
+Scan manifests and update the registry unless
+.B \-\-dry\-run
+is set.
+YAML output is not supported; use
+.BR \-\-json .
+.TP
+.B apps list
+.RB [ \-\-type\-filter " " static | service | mail | all ]
+.RB [ \-\-format " " table | json | yaml ]
+List static apps, web services, and mail servers.
+.TP
+.BR "apps deploy " \fINAME\fR
+.RB [ \-\-tag " " \fITAG\fR | \-\-release " " \fITAG\fR ]
+.RB [ \-\-from " " \fIPATH\fR ]
+.RB [ \-\-force ]
+Deploy a static app or web service.
+Static apps require
+.B \-\-from
+(a directory or
+.IR .tar.gz ", " .tgz ", " .tar ", or " .zip
+archive);
+releases are staged, validated for path traversal and symlinks, atomically
+swapped via
+.IR current ,
+and pruned by retention.
+Web service deployments resolve the tag, pull the image, update the manifest
+atomically, install
+.IR hostctl\-svc\-<name>.service ,
+restart, and poll the container health check.
+On failure the previous manifest and unit are restored and the command exits 5
+(or 6 if rollback fails).
+.B \-\-force
+is accepted for parity but does not bypass health checks.
+.TP
+.BR "apps rollback " \fINAME\fR
+.RB [ \-\-to " " \fIRELEASE\fR | \-\-target " " \fIRELEASE\fR ]
+Roll back a static app by switching
+.I current
+to the target or previous release, or roll back a web service by deploying the
+target or previous healthy release through the normal pull, restart, and
+health-check path.
+.TP
+.BR "apps status " \fINAME\fR ", " "apps start " \fINAME\fR ", " "apps stop " \fINAME\fR ", " "apps restart " \fINAME\fR
+Preview stubs that return
+.B Unsupported
+(exit 1).
+.TP
+.BR "apps logs " \fINAME\fR
+.RB [ \-f | \-\-follow ]
+.RB [ \-l | \-\-lines " " \fIN\fR ]
+.RB [ \-\-since " " \fITIME\fR ]
+Preview stub that returns
+.B Unsupported
+(exit 1).
+.TP
+.BR "apps remove " \fINAME\fR
+.RB [ \-\-confirm " " \fINAME\fR ]
+Validates
+.B \-\-yes \-\-confirm
+.IR NAME
+first (exit 8 on failure), then returns
+.B Unsupported
+(exit 1).
+.SS db
+.TP
+.BR "db install " "postgres" | "mariadb"
+.RB [ \-\-force ]
+Install or update a shared database engine, start its unit, and install the
+backup timer.
+Requires an internal network and never publishes database ports.
+On hosts with less than 1536 MB RAM, a second engine requires
+.BR \-\-force .
+.TP
+.BR "db create " \fIAPP\fR
+.B \-\-engine
+.RI ( postgres | mariadb )
+.RB [ \-\-db " " \fIDB_NAME\fR ]
+.RB [ \-\-write\-env ]
+Provision an isolated database and least-privilege role for an app.
+The default database name is
+.IR <app>_db .
+.B \-\-write\-env
+writes
+.B DATABASE_URL
+to
+.IR @web\-services/<app>/deployment.env
+with mode 0600.
+.TP
+.B db list
+List installed engines and provisioned application databases.
+.TP
+.BR "db connection " \fIAPP\fR
+.RB [ \-\-show\-secret ]
+Show connection fields or URL for an app, masking the password unless
+.B \-\-show\-secret
+is passed.
+.TP
+.BR "db backup " "postgres" | "mariadb"
+Write
+.IR @data/backups/<engine>/<engine>\-YYYYMMDD\-HHMMSS.sql.gz
+with mode 0600, prune old backups by retention, and run the configured external
+hook if any.
+.TP
+.BR "db restore " \fIENGINE\fR " " \fIFILE\fR
+.B \-\-confirm
+.IR ENGINE
+Destructive.
+Requires both
+.B \-\-yes
+and a matching
+.BR \-\-confirm
+value (exit 8 otherwise).
+Takes a pre-restore safety snapshot and restores the backup file.
+The Web UI restricts restores to the engine backup directory.
+.TP
+.BR "db drop " \fIAPP\fR
+.B \-\-engine
+.RI ( postgres | mariadb )
+.B \-\-confirm
+.IR APP
+Destructive.
+Requires both
+.B \-\-yes
+and a matching
+.BR \-\-confirm
+value (exit 8 otherwise).
+Drops the application's database, role, metadata, and stored credential.
+.SS mail
+.TP
+.BR "mail install " \fINAME\fR
+.RB [ \-\-hostname " " \fIFQDN\fR ]
+.RB [ \-\-domain " " \fIDOMAIN\fR ]...
+.RB [ \-\-image " " \fIIMAGE\fR ]
+.RB [ \-\-tls\-mode " " acme | self\-signed ]
+.RB [ \-\-no\-managesieve ]
+.RB [ \-\-trusted\-proxy " " \fIIP_OR_CIDR\fR ]...
+Install or update the single allowed UwUMail server.
+Requires
+.B \-\-hostname
+and at least one
+.B \-\-domain
+on first install.
+Only one enabled mail server is allowed because ports 25, 465, 587, and 993
+are fixed.
+.TP
+.B mail list
+List discovered mail servers.
+.SS ext
+.TP
+.B ext list
+List extension templates.
+.TP
+.BR "ext apply " \fIEXTENSION\fR " " \fINAME\fR
+.RB [ \-\-domain " " \fIDOMAIN\fR ]...
+.RB [ \-\-image " " \fIIMAGE\fR ]
+Materialize a standard web service manifest and an empty 0600 environment file
+from a declarative extension template.
+Validation and conflict checks run before writing; this command does not start
+containers or install units.
+.SS routes
+.TP
+.B routes show
+.RB [ \-\-format " " table | json | yaml ]
+Print the compiled Caddy routes, or
+.B "# No enabled routes"
+when none are enabled.
+JSON output includes
+.BR compiled ", " activePath ", " active ", and
+.BR matchesActive .
+.TP
+.B routes validate
+.RB [ \-\-format " " table | json | yaml ]
+Compile and stage routes, then run
+.B caddy validate
+inside the
+.B hostctl\-caddy
+container.
+.TP
+.B routes reload
+.RB [ \-\-force ]
+Compile, validate, back up, swap, and reload Caddy.
+.B \-\-force
+is a compatibility no-op; validation is never bypassed.
+With
+.BR \-\-dry\-run ,
+routes are validated only and live routes are not swapped or reloaded.
+.SS ui
+.TP
+.B ui serve
+.RB [ \-\-listen " " \fIADDR\fR ]
+.RB [ \-\-idle\-timeout " " \fISECS\fR ]
+Run the Axum web UI.
+When
+.B SD_LISTEN_FDS
+is present, the systemd socket is adopted; otherwise it binds
+.BR \-\-listen
+or the configured
+.BR ui.listen .
+The default idle timeout is 600 seconds; 0 disables auto-shutdown.
+.TP
+.B ui password
+.RB [ \-\-username " " \fIUSER\fR ]
+.RB [ \-\-password\-stdin ]
+Set or rotate the Argon2id admin password from stdin or interactive prompts.
+The default username is
+.IR admin .
+Ignores
+.BR \-\-dry\-run .
+.TP
+.BR "ui enable\-public " \-\-domain " " \fIFQDN\fR
+.RB [ \-\-allow\-cidr " " \fICIDR\fR ]...
+Save public exposure settings and stage registry/routes only.
+This command does not reload Caddy and ignores
+.BR \-\-dry\-run .
+.TP
+.B ui disable\-public
+Disable public web UI exposure and return to localhost/SSH tunnel access.
+Stages routes only and ignores
+.BR \-\-dry\-run .
+.TP
+.BR "ui token create " \fILABEL\fR
+.RB [ \-\-apps " " \fIAPPS\fR ]
+Create a scoped deploy token.
+The default scope is
+.BR * ;
+non-wildcard scopes accept comma-separated app names.
+The plaintext token is printed once.
+Ignores
+.BR \-\-dry\-run .
+.TP
+.B ui token list
+List deploy tokens.
+.TP
+.BR "ui token revoke " \fIID\fR
+Revoke a deploy token by exact id, label, or unique id prefix.
+Ignores
+.BR \-\-dry\-run .
+.SS networks, ports, infra
+In the v0.1 preview these command groups are stubs that return
+.B Unsupported
+and exit 1.
+.TP
+.B networks create | list | inspect | sync | remove
+Accepted command shapes for future network management.
+.B networks remove
+validates
+.B \-\-yes \-\-confirm
+before returning the stub error.
+.TP
+.B ports show | allocate | release
+Accepted command shapes for future port allocation.
+.TP
+.B infra start | stop | status | cleanup
+Accepted command shapes for future infrastructure management.
+.SH EXIT STATUS
+.TP
+.B 0
+Success.
+.TP
+.B 1
+General error, I/O error, not found, already exists, invalid argument, or
+.B Unsupported
+preview stub.
+.TP
+.B 2
+Validation, schema, configuration, or path traversal error.
+.TP
+.B 3
+Dependency conflict (a resource still has active dependents).
+.TP
+.B 4
+Lock contention (host lock not acquired within
+.BR \-\-lock\-timeout ).
+.TP
+.B 5
+Service deploy failed and was rolled back.
+.TP
+.B 6
+Service deploy failed and rollback also failed.
+.TP
+.B 7
+Caddy validation, swap, or reload failed.
+.TP
+.B 8
+Confirmation required (missing
+.B \-\-yes
+or matching
+.BR \-\-confirm ).
+.SH FILES
+.TP
+.I /opt/host/@config/host.json
+Host configuration (root configurable via
+.B \-\-root
+or
+.BR HOSTCTL_ROOT ).
+.TP
+.I /opt/host/@config/Caddyfile
+Base Caddyfile importing generated routes.
+.TP
+.I /opt/host/@config/generated/routes.caddy
+Compiled routes; staging and backup files live alongside it.
+.TP
+.I /opt/host/@runtime/registry.json
+Derived registry rebuilt from manifests.
+.TP
+.I /opt/host/@runtime/locks/hostctl.lock
+Exclusive mutation lock (mode 0600).
+.TP
+.I /opt/host/@statics/
+Static app manifests, releases, and current symlinks.
+.TP
+.I /opt/host/@web-services/
+Web service manifests, environment files, and release history.
+.TP
+.I /opt/host/@networks/
+Network manifests.
+.TP
+.I /opt/host/@infrastructure/
+Database and mail manifests and configuration.
+.TP
+.I /opt/host/@data/
+Runtime data, Caddy data, database data, backups, and mail data.
+.SH ENVIRONMENT
+.TP
+.B HOSTCTL_ROOT
+Default host root directory when
+.B \-\-root
+is not provided.
+.TP
+.B HOSTCTL_ADMIN_USER
+.TQ
+.B HOSTCTL_ADMIN_PASSWORD
+Bootstrap the first admin user when no user exists in the web UI.
+Remove the password variable after bootstrap.
+.TP
+.B RUST_LOG
+Logging filter; overridden by
+.BR \-v / \-\-verbose .
+.SH EXAMPLES
+Initialize a host and check prerequisites:
+.PP
+.RS 4
+.EX
+hostctl system init --email you@example.com
+hostctl system doctor --verbose
+.EE
+.RE
+.PP
+Deploy a static site from an archive and reload routes:
+.PP
+.RS 4
+.EX
+hostctl apps deploy site --from ./dist.tar.gz
+hostctl system sync
+.EE
+.RE
+.PP
+Deploy a web service image tag with automatic rollback:
+.PP
+.RS 4
+.EX
+hostctl apps deploy api --tag 8f3a1c2
+.EE
+.RE
+.PP
+Create a scoped deploy token and inspect routes:
+.PP
+.RS 4
+.EX
+hostctl ui token create ci --apps site,api
+hostctl routes show --format json
+.EE
+.RE
+.PP
+Back up a database and drop an app database after confirmation:
+.PP
+.RS 4
+.EX
+hostctl db backup postgres
+hostctl --yes db drop api --engine postgres --confirm api
+.EE
+.RE
+.SH PREVIEW STATUS
+In the v0.1 preview:
+.IP \(bu 2
+.B apps status | start | stop | restart | logs | remove
+are stubs after argument and confirmation validation.
+.IP \(bu 2
+All
+.BR networks ", " ports ", and " infra
+subcommands are stubs.
+.IP \(bu 2
+.B \-\-dry\-run
+is ignored by
+.BR "system init" ", " "system doctor" ", " "ui password" ", "
+.BR "ui enable\-public" ", " "ui disable\-public" ", "
+.BR "ui token create" ", and " "ui token revoke" .
+.IP \(bu 2
+.B \-\-format yaml
+is not supported and returns an error instructing you to use
+.BR \-\-json .
+.IP \(bu 2
+Routing requires an existing
+.B hostctl\-caddy
+container; no Caddy systemd unit is installed by
+.BR "system init" .
+.IP \(bu 2
+.B ui enable\-public
+and
+.B ui disable\-public
+stage routes but do not reload Caddy.
+.SH SEE ALSO
+.BR systemctl (1),
+.BR podman (1),
+.BR docker (1),
+.BR caddy (1)
+.PP
+Online documentation:
+.UR https://hostctl.dev/docs/
+.UE
+.PP
+CLI reference:
+.UR https://hostctl.dev/docs/reference/cli/
+.UE
+.SH AUTHOR
+hostctl contributors.
+Source available at
+.UR https://github.com/ccanokwuru/hostctl-sdd
+.UE
+under the MIT license.

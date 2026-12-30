@@ -1,0 +1,80 @@
+{% extends "base.html" %}
+{% block title %}Mail · hostctl{% endblock %}
+{% block content %}
+<h1>Mail Servers</h1>
+{% if let Some(err) = error %}
+  <div class="alert error">{{ err }}</div>
+{% endif %}
+{% if let Some(msg) = flash %}
+  <div class="alert ok">{{ msg }}</div>
+{% endif %}
+
+<div class="panel">
+  <h2>Installed mail servers</h2>
+  {% if mail_servers.is_empty() %}
+    <p class="muted">No mail servers found under <code>@infrastructure/mail/</code>.</p>
+  {% else %}
+    <table>
+      <thead><tr><th>Name</th><th>Enabled</th><th>Hostname</th><th>Domains</th><th>Engine</th><th>TLS</th><th>ManageSieve</th><th>Trusted proxies</th></tr></thead>
+      <tbody>
+      {% for mail in mail_servers %}
+        <tr>
+          <td><code>{{ mail.name }}</code></td>
+          <td>{% if mail.enabled %}<span class="badge ok">enabled</span>{% else %}<span class="badge">disabled</span>{% endif %}</td>
+          <td><code>{{ mail.hostname }}</code></td>
+          <td>{{ mail.domains }}</td>
+          <td>{{ mail.engine }}</td>
+          <td>{{ mail.tls_mode }}</td>
+          <td>{% if mail.managesieve %}yes{% else %}no{% endif %}</td>
+          <td>{{ mail.trusted_proxies }}</td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  {% endif %}
+</div>
+
+<div class="panel">
+  <h2>Install or update mail server</h2>
+  <p class="small muted">Equivalent to <code>hostctl mail install</code>. First install requires a public hostname and at least one hosted domain. Updating an existing name preserves fields left blank/keep. Install pulls the image, writes manifest/config/env (0600), stages systemd user units, and starts the unit.</p>
+  <form method="post" action="/mail/install">
+    <input type="hidden" name="_csrf" value="{{ layout.csrf }}">
+    <div class="grid two">
+      <label>Name (directory under <code>@infrastructure/mail</code>)
+        <input type="text" name="name" value="{{ form_name }}" placeholder="mail" required>
+      </label>
+      <label>Hostname (FQDN; required on first install)
+        <input type="text" name="hostname" value="{{ form_hostname }}" placeholder="mail.example.com">
+      </label>
+      <label>Hosted domains (comma- or newline-separated; required on first install)
+        <textarea name="domains" placeholder="example.com">{{ form_domains }}</textarea>
+      </label>
+      <label>Image override (optional)
+        <input type="text" name="image" value="{{ form_image }}" placeholder="ghcr.io/minifyx/uwumail-server:latest">
+      </label>
+      <label>TLS mode
+        <select name="tls_mode">
+          <option value="keep" {% if form_tls_mode == "keep" %}selected{% endif %}>keep existing / default (acme)</option>
+          <option value="acme" {% if form_tls_mode == "acme" %}selected{% endif %}>acme</option>
+          <option value="self-signed" {% if form_tls_mode == "self-signed" %}selected{% endif %}>self-signed</option>
+        </select>
+      </label>
+      <label>ManageSieve (port 4190)
+        <select name="managesieve">
+          <option value="true" {% if form_managesieve == "true" %}selected{% endif %}>enabled</option>
+          <option value="false" {% if form_managesieve == "false" %}selected{% endif %}>disabled</option>
+        </select>
+      </label>
+    </div>
+    <label>Trusted reverse proxy IP/CIDR (comma- or newline-separated; never hostnames)
+      <textarea name="trusted_proxies">{{ form_trusted_proxies }}</textarea>
+    </label>
+    <label><input type="checkbox" name="dry_run" value="true" {% if form_dry_run %}checked{% endif %} style="width:auto; display:inline;"> Dry run (validate and show result without pulling, writing, or starting anything)</label>
+    <label>Type <code>install</code> to confirm non-dry-run install/update
+      <input type="text" name="confirm" autocomplete="off" placeholder="install">
+    </label>
+    <button type="submit" class="primary">Install / update mail server</button>
+  </form>
+  <p class="small muted" style="margin-top: 0.6rem;">After install, run <a href="/system">Sync</a> to publish Caddy routes. Configure DNS (MX/SPF/DKIM/DMARC/PTR) and firewall ports 25/465/587/993 (+4190) before exposing mail. No secrets are displayed here or written to logs/audit.</p>
+</div>
+{% endblock %}

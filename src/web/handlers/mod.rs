@@ -4,7 +4,10 @@ pub mod api;
 pub mod auth;
 pub mod console;
 pub mod databases;
+pub mod extensions;
+pub mod mail;
 pub mod pages;
+pub mod system;
 
 use std::collections::HashMap;
 

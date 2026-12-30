@@ -1,8 +1,8 @@
 //! Embedded frontend asset serving with immutable hashed URLs (SPEC-08.R4).
 //!
-//! `htmx.min.js`, `@alpinejs/csp` (CSP build, no `unsafe-eval`), `app.css`, and
-//! `app.js` are compiled into the binary via `include_bytes!`. No external CDN
-//! is ever referenced by templates.
+//! `htmx.min.js`, `@alpinejs/csp` (CSP build, no `unsafe-eval`), `app.css`,
+//! `app.js`, and the brand `logo.svg` are compiled into the binary via
+//! `include_bytes!`. No external CDN is ever referenced by templates.
 
 use std::sync::OnceLock;
 
@@ -16,6 +16,7 @@ const HTMX_JS: &[u8] = include_bytes!("../../assets/htmx.min.js");
 const ALPINE_CSP_JS: &[u8] = include_bytes!("../../assets/alpine-csp.min.js");
 const APP_CSS: &[u8] = include_bytes!("../../assets/app.css");
 const APP_JS: &[u8] = include_bytes!("../../assets/app.js");
+const LOGO_SVG: &[u8] = include_bytes!("../../assets/logo.svg");
 
 /// Immutable asset cache policy (SPEC-08.R4).
 pub const IMMUTABLE_CACHE: &str = "public, max-age=31536000, immutable";
@@ -27,6 +28,7 @@ pub struct AssetUrls {
     pub alpine: String,
     pub css: String,
     pub js: String,
+    pub logo: String,
 }
 
 struct Asset {
@@ -35,7 +37,7 @@ struct Asset {
     content_type: &'static str,
 }
 
-fn assets() -> [Asset; 4] {
+fn assets() -> [Asset; 5] {
     [
         Asset {
             file: "htmx.min.js",
@@ -56,6 +58,11 @@ fn assets() -> [Asset; 4] {
             file: "app.js",
             bytes: APP_JS,
             content_type: "application/javascript; charset=utf-8",
+        },
+        Asset {
+            file: "logo.svg",
+            bytes: LOGO_SVG,
+            content_type: "image/svg+xml",
         },
     ]
 }
@@ -81,6 +88,7 @@ fn build_asset_urls() -> AssetUrls {
         alpine: find("alpine-csp.min.js"),
         css: find("app.css"),
         js: find("app.js"),
+        logo: find("logo.svg"),
     }
 }
 
@@ -123,6 +131,10 @@ mod tests {
         assert!(urls.htmx.ends_with("/htmx.min.js"));
         assert!(urls.alpine.ends_with("/alpine-csp.min.js"));
         assert!(urls.js.ends_with("/app.js"));
+        assert!(urls.logo.starts_with("/assets/"));
+        assert!(urls.logo.ends_with("/logo.svg"));
+        let logo = std::str::from_utf8(LOGO_SVG).unwrap();
+        assert!(logo.contains("<svg"));
         let alpine = std::str::from_utf8(ALPINE_CSP_JS).unwrap();
         assert!(alpine.len() > 1000);
         // CSP build must not rely on unsafe-eval.
