@@ -11,3 +11,12 @@ target
 @units
 tests
 local.env
+.dev-host
+.github
+website
+adr
+phases
+specs
+schemas
+man
+verification

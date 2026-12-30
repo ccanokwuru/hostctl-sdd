@@ -23,6 +23,20 @@ Commands validate manifests, rebuild the derived registry, render systemd
 units, deploy static sites and services, and manage databases, mail, and
 extensions.
 .PP
+The repository root
+.I Dockerfile
+(plus
+.IR docker-entrypoint.sh )
+packages the same single binary and embedded Web UI as an OCI-agnostic container image that builds
+and runs with Docker, Podman, Buildah, nerdctl, or Kaniko.
+With no arguments the entrypoint bootstraps an empty
+.I HOSTCTL_ROOT
+via
+.B system init
+and serves the Web UI; explicit arguments are executed as
+.B hostctl
+subcommands.
+.PP
 \fBhostctl\fR is currently in
 .B v0.1 preview
 (Phases 0\(en5 implemented; Phase 6 release hardening is in progress).
@@ -467,6 +481,23 @@ is not provided.
 Bootstrap the first admin user when no user exists in the web UI.
 Remove the password variable after bootstrap.
 .TP
+.B HOSTCTL_ACME_EMAIL
+ACME email passed to
+.B system init
+on first boot of the container image (default:
+.IR admin@example.com ).
+.TP
+.B HOSTCTL_UI_PORT
+Published container port forwarded to the Web UI (default: 9090).
+.TP
+.B HOSTCTL_UI_INTERNAL_PORT
+Loopback port bound by
+.B ui serve
+inside the container (default: 9091).
+.TP
+.B HOSTCTL_UI_IDLE_TIMEOUT
+Idle timeout override for the container entrypoint (default: 0, auto-shutdown disabled).
+.TP
 .B RUST_LOG
 Logging filter; overridden by
 .BR \-v / \-\-verbose .
@@ -494,6 +525,17 @@ Deploy a web service image tag with automatic rollback:
 .RS 4
 .EX
 hostctl apps deploy api --tag 8f3a1c2
+.EE
+.RE
+.PP
+Build and run the OCI-agnostic container image (Web UI on 127.0.0.1:9090):
+.PP
+.RS 4
+.EX
+podman build \-t hostctl:local .    # or docker build
+podman run \-\-rm \-p 127.0.0.1:9090:9090 \e
+    \-v hostctl\-data:/opt/host hostctl:local
+podman run \-\-rm \-v hostctl\-data:/opt/host hostctl:local system doctor \-\-json
 .EE
 .RE
 .PP

@@ -1,5 +1,5 @@
-# syntax=docker/dockerfile:1
-# Reference multi-stage Dockerfile for the Turborepo API service (apps/server).
+# Reference multi-stage Containerfile/Dockerfile for the Turborepo API service (apps/server).
+# OCI-agnostic: builds with Docker, Podman, Buildah, or nerdctl (no BuildKit-only syntax).
 # Implements SPEC-10.R2: workspace dependencies are packaged in CI with
 # `pnpm deploy --prod`, Node heap is capped for a 1 GB VPS, and the server binds
 # 0.0.0.0 so hostctl/Caddy can reach it over the managed OCI network.

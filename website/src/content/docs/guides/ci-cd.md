@@ -87,7 +87,9 @@ See [Static sites](/docs/guides/static-sites/) for the full release layout and r
 
 ### Web services
 
-Build and push the container image in CI, then trigger a deploy with a JSON body:
+Build and push the container image in CI, then trigger a deploy with a JSON body. `Dockerfile.api`
+is builder-agnostic (Docker, Podman, Buildah, nerdctl); the root `Dockerfile` builds `hostctl`
+itself, not an app payload.
 
 ```bash
 docker build -f Dockerfile.api -t "ghcr.io/acme/project-api:${GITHUB_SHA}" .
