@@ -340,6 +340,16 @@ fn collect_settings_template(
         public_enabled: config.ui.public_exposure.enabled,
         public_domain: config.ui.public_exposure.domain.unwrap_or_default(),
         public_allowed_cidrs: config.ui.public_exposure.allowed_cidrs.join("\n"),
+        setup_panel_url: config.setup.panel_url.clone(),
+        setup_deploy_token_set: !config.setup.deploy_token.is_empty(),
+        setup_ssh_host: config.setup.ssh_host.clone(),
+        setup_ssh_user: config.setup.ssh_user.clone(),
+        setup_ssh_key_set: !config.setup.ssh_key.is_empty(),
+        setup_hostctl_user: config.setup.hostctl_user.clone(),
+        setup_hostctl_root: config.setup.hostctl_root.clone(),
+        setup_runtime: config.runtime.kind.as_str().to_string(),
+        setup_version: config.setup.version.clone(),
+        setup_rust_log: config.setup.rust_log.clone(),
         tokens: token_rows,
         new_token,
     })
@@ -469,6 +479,123 @@ pub async fn settings_update_post(
         Err(err) => {
             drop(lock);
             audit_ui(state.root(), &session, "settings.update", "host.json", "failure");
+            let status = error_status(&err);
+            render_settings(&state, &session, Some(err.to_string()), None, None, status).await
+        }
+    }
+}
+
+pub async fn settings_setup_post(
+    State(state): State<AppState>,
+    Extension(session): Extension<Session>,
+    Form(form): Form<HashMap<String, String>>,
+) -> Response {
+    let _guard = state.begin_mutation();
+    let lock = match try_lock(&state, "update setup settings") {
+        Ok(lock) => lock,
+        Err(err) => {
+            return render_settings(
+                &state,
+                &session,
+                Some(err.to_string()),
+                None,
+                None,
+                error_status(&err),
+            )
+            .await
+        }
+    };
+    let result: Result<()> = (|| {
+        let mut config = load_host_config(state.root())?;
+        let get_trim = |key: &str| -> Option<String> {
+            form.get(key).map(|v| v.trim().to_string())
+        };
+
+        if let Some(email) = get_trim("acme_email") {
+            if !email.is_empty() {
+                config.acme_email = email;
+            }
+        }
+        if let Some(v) = get_trim("setup_panel_url") {
+            config.setup.panel_url = v;
+        }
+        let deploy_token = form.get("setup_deploy_token").map(|v| v.trim().to_string()).unwrap_or_default();
+        if form_bool(&form, "setup_deploy_token_clear") {
+            config.setup.deploy_token.clear();
+        } else if !deploy_token.is_empty() && deploy_token != "••••" {
+            config.setup.deploy_token = deploy_token;
+        }
+        if let Some(v) = get_trim("setup_ssh_host") {
+            config.setup.ssh_host = v;
+        }
+        if let Some(v) = get_trim("setup_ssh_user") {
+            config.setup.ssh_user = v;
+        }
+        let ssh_key = form
+            .get("setup_ssh_key")
+            .map(|v| v.replace("\r\n", "\n"))
+            .map(|v| v.trim().to_string())
+            .unwrap_or_default();
+        if form_bool(&form, "setup_ssh_key_clear") {
+            config.setup.ssh_key.clear();
+        } else if !ssh_key.is_empty() && ssh_key != "••••" {
+            config.setup.ssh_key = ssh_key;
+        }
+        if let Some(v) = get_trim("setup_hostctl_user") {
+            config.setup.hostctl_user = v;
+        }
+        if let Some(v) = get_trim("setup_hostctl_root") {
+            config.setup.hostctl_root = v;
+        }
+        if let Some(runtime) = get_trim("setup_runtime") {
+            if !runtime.is_empty() {
+                config.runtime.kind = match runtime.as_str() {
+                    "podman" => crate::runtime::RuntimeKind::Podman,
+                    "docker" => crate::runtime::RuntimeKind::Docker,
+                    other => {
+                        return Err(HostctlError::validation(format!(
+                            "Unsupported runtime '{}' (expected podman or docker)",
+                            other
+                        )))
+                    }
+                };
+            }
+        }
+        if let Some(v) = get_trim("setup_version") {
+            config.setup.version = v;
+        }
+        if let Some(v) = form.get("setup_rust_log") {
+            config.setup.rust_log = v.trim().to_string();
+        }
+
+        config.validate()?;
+        crate::web::sync::validate_config_conflicts(state.root(), &config)?;
+        save_host_config(state.root(), &config)?;
+        Ok(())
+    })();
+
+    match result {
+        Ok(()) => {
+            let sync_res = sync_root(state.root(), false).await;
+            drop(lock);
+            audit_ui(state.root(), &session, "settings.setup.update", "host.json", "ok");
+            let mut flash = "Setup settings saved".to_string();
+            if let Err(err) = sync_res {
+                flash.push_str(&format!("; registry sync failed: {}", err));
+            }
+            render_settings(
+                &state,
+                &session,
+                None,
+                Some(flash),
+                None,
+                StatusCode::OK,
+            )
+            .await
+        }
+        Err(err) => {
+            drop(lock);
+            audit_ui(state.root(), &session, "settings.setup.update", "host.json", "failure");
             let status = error_status(&err);
             render_settings(&state, &session, Some(err.to_string()), None, None, status).await
         }

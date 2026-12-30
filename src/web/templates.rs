@@ -233,6 +233,25 @@ pub struct SettingsTemplate {
     pub public_enabled: bool,
     pub public_domain: String,
     pub public_allowed_cidrs: String,
+    pub setup_panel_url: String,
+    pub setup_deploy_token_set: bool,
+    pub setup_ssh_host: String,
+    pub setup_ssh_user: String,
+    pub setup_ssh_key_set: bool,
+    pub setup_hostctl_user: String,
+    pub setup_hostctl_root: String,
+    pub setup_runtime: String,
+    pub setup_version: String,
+    pub setup_rust_log: String,
     pub tokens: Vec<TokenRow>,
     pub new_token: Option<String>,
+}
+
+#[derive(Template)]
+#[template(path = "setup.html")]
+pub struct SetupTemplate {
+    pub assets: AssetUrls,
+    pub error: Option<String>,
+    pub username: String,
+    pub csrf: String,
 }

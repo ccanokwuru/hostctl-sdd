@@ -30,6 +30,7 @@ All routes except `/login` and `/assets/*` and `/api/v1/health` require an authe
 | Method & Path | Purpose | HTMX / Behavior |
 | :--- | :--- | :--- |
 | `GET /login` / `POST /login` | Admin login page | Argon2id verify + session cookie + CSRF token |
+| `GET /setup` / `POST /setup` | First-run admin setup page (public only while no admin user exists) | Creates the initial Argon2id admin account, starts a session, and redirects `/`; returns `303 /login` once any user exists |
 | `POST /logout` | Destroy session | Clears cookie, redirects `/login` |
 | `GET /` | **Dashboard** | VPS RAM/swap/CPU/disk gauges + Caddy/DB/service health cards + quick actions; HTMX auto-refresh partial `GET /partials/metrics` every `5s` |
 | `GET /apps` | **Apps & Statics** | Unified view of `@statics` and `@web-services` |
@@ -44,7 +45,8 @@ All routes except `/login` and `/assets/*` and `/api/v1/health` require an authe
 | `GET /routes` | **Caddy Routes** | Displays compiled `routes.caddy`, validation status, and `Validate & Reload` button (`POST /routes/reload`) |
 | `GET /networks` | **Networks** | List networks + members; create (`POST /networks`) / remove (`DELETE /networks/:name`) |
 | `GET /databases` | **Databases** | Postgres/MariaDB status, Install/Start/Stop, Create App DB modal, Backup Now (`POST /databases/:engine/backup`), Backup list, guarded Restore/Drop modal (requires typing resource name) |
-| `GET /settings` | **Settings & Tokens** | `host.json` settings (ACME email, retention, public UI CIDR allowlist), CI/CD Deploy Tokens CRUD |
+| `GET /settings` | **Settings & Tokens** | `host.json` settings (ACME email, retention, public UI CIDR allowlist), deployment/CI setup variables (`HOSTCTL_PANEL_URL`, `HOSTCTL_DEPLOY_TOKEN`, `HOSTCTL_SSH_HOST`, `HOSTCTL_SSH_USER`, `HOSTCTL_SSH_KEY`, `EMAIL`, `HOSTCTL_USER`, `HOSTCTL_ROOT`, `HOSTCTL_RUNTIME`, `VERSION`, `RUST_LOG`) with secrets masked, CI/CD Deploy Tokens CRUD |
+| `POST /settings/setup` | Save deployment/CI setup section of `host.json` | Validates and atomically writes `@config/host.json`; blank secret fields keep existing values; secrets are never echoed back into HTML |
 
 ---
 

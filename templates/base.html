@@ -31,7 +31,7 @@
   <main>
     {% if layout.no_users %}
       <div class="alert warn">
-        No admin user exists yet. Run <code>hostctl ui password</code> via SSH to create one before signing in.
+        No admin user exists yet. Open <a href="/setup">/setup</a> or run <code>hostctl ui password</code> via SSH to create one before signing in.
       </div>
     {% endif %}
     {% block content %}{% endblock %}

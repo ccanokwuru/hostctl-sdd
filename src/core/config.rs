@@ -12,7 +12,7 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 
 use crate::core::errors::{HostctlError, Result};
-use crate::core::fs::{read_file_string, write_atomic};
+use crate::core::fs::{read_file_string, write_secret};
 use crate::runtime::RuntimeConfig;
 
 pub use crate::manifest::*;
@@ -86,6 +86,187 @@ pub struct HostConfig {
     /// Web UI configuration.
     #[serde(default)]
     pub ui: UiConfig,
+
+    /// Deployment/CI and VPS bootstrap environment settings.
+    #[serde(default)]
+    pub setup: SetupConfig,
+}
+
+/// Deployment/CI and VPS bootstrap environment settings stored in `host.json`.
+///
+/// Maps to the `.env.example` variables: `HOSTCTL_PANEL_URL`,
+/// `HOSTCTL_DEPLOY_TOKEN`, `HOSTCTL_SSH_HOST`, `HOSTCTL_SSH_USER`,
+/// `HOSTCTL_SSH_KEY`, `HOSTCTL_USER`, `HOSTCTL_ROOT`, `HOSTCTL_RUNTIME`,
+/// `VERSION`, and `RUST_LOG` (`EMAIL` maps to `acmeEmail`).
+/// `deployToken` and `sshKey` are secrets and are never rendered in the UI.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SetupConfig {
+    #[serde(default)]
+    pub panel_url: String,
+    #[serde(default)]
+    pub deploy_token: String,
+    #[serde(default)]
+    pub ssh_host: String,
+    #[serde(default = "default_setup_user")]
+    pub ssh_user: String,
+    #[serde(default)]
+    pub ssh_key: String,
+    #[serde(default = "default_setup_user")]
+    pub hostctl_user: String,
+    #[serde(default = "default_setup_root")]
+    pub hostctl_root: String,
+    #[serde(default = "default_setup_version")]
+    pub version: String,
+    #[serde(default = "default_setup_rust_log")]
+    pub rust_log: String,
+}
+
+fn default_setup_user() -> String {
+    "deploy".to_string()
+}
+
+fn default_setup_root() -> String {
+    "/opt/host".to_string()
+}
+
+fn default_setup_version() -> String {
+    "latest".to_string()
+}
+
+fn default_setup_rust_log() -> String {
+    "hostctl=info".to_string()
+}
+
+impl Default for SetupConfig {
+    fn default() -> Self {
+        Self {
+            panel_url: String::new(),
+            deploy_token: String::new(),
+            ssh_host: String::new(),
+            ssh_user: default_setup_user(),
+            ssh_key: String::new(),
+            hostctl_user: default_setup_user(),
+            hostctl_root: default_setup_root(),
+            version: default_setup_version(),
+            rust_log: default_setup_rust_log(),
+        }
+    }
+}
+
+impl SetupConfig {
+    /// Validate setup fields (1:1 with `schemas/host.schema.json`).
+    pub fn validate(&self) -> Result<()> {
+        if self.panel_url.len() > 512 {
+            return Err(HostctlError::validation(
+                "setup.panelUrl must be at most 512 characters".to_string(),
+            ));
+        }
+        if !self.panel_url.is_empty() {
+            let parsed = url::Url::parse(&self.panel_url).map_err(|_| {
+                HostctlError::validation(format!(
+                    "Invalid setup.panelUrl '{}' (expected http(s):// URL)",
+                    self.panel_url
+                ))
+            })?;
+            if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+                return Err(HostctlError::validation(format!(
+                    "Invalid setup.panelUrl '{}' (expected http(s):// URL)",
+                    self.panel_url
+                )));
+            }
+        }
+        if self.deploy_token.len() > 512 {
+            return Err(HostctlError::validation(
+                "setup.deployToken must be at most 512 characters".to_string(),
+            ));
+        }
+        if !self.deploy_token.is_empty()
+            && crate::security::tokens::parse_token(&self.deploy_token).is_none()
+        {
+            return Err(HostctlError::validation(
+                "setup.deployToken must match hctl_<24-char-id>_<secret>".to_string(),
+            ));
+        }
+        if self.ssh_host.len() > 255
+            || self
+                .ssh_host
+                .chars()
+                .any(|c| c.is_whitespace() || c.is_control())
+        {
+            return Err(HostctlError::validation(
+                "Invalid setup.sshHost (max 255 chars, no whitespace)".to_string(),
+            ));
+        }
+        validate_setup_user("setup.sshUser", &self.ssh_user)?;
+        validate_setup_user("setup.hostctlUser", &self.hostctl_user)?;
+        if self.ssh_key.len() > 16_384 {
+            return Err(HostctlError::validation(
+                "setup.sshKey must be at most 16384 characters".to_string(),
+            ));
+        }
+        if !self.ssh_key.is_empty()
+            && !(self.ssh_key.trim_start().starts_with("-----BEGIN ")
+                && self.ssh_key.contains("PRIVATE KEY-----"))
+        {
+            return Err(HostctlError::validation(
+                "setup.sshKey must be a PEM/OpenSSH private key".to_string(),
+            ));
+        }
+        if self.hostctl_root.len() > 255
+            || self.hostctl_root.contains("..")
+            || !self
+                .hostctl_root
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '.' | '_' | '-'))
+        {
+            return Err(HostctlError::validation(
+                "setup.hostctlRoot must be an absolute path within allowed characters".to_string(),
+            ));
+        }
+        if !self.hostctl_root.starts_with('/') {
+            return Err(HostctlError::validation(
+                "setup.hostctlRoot must be an absolute path".to_string(),
+            ));
+        }
+        if self.version.len() > 64
+            || !self
+                .version
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '+' | '-'))
+        {
+            return Err(HostctlError::validation(
+                "Invalid setup.version (use 'latest' or a git tag)".to_string(),
+            ));
+        }
+        if self.rust_log.len() > 256 || self.rust_log.chars().any(|c| c.is_control()) {
+            return Err(HostctlError::validation(
+                "Invalid setup.rustLog (max 256 chars, single line)".to_string(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+fn validate_setup_user(label: &str, value: &str) -> Result<()> {
+    let valid = value.len() <= 32
+        && value
+            .bytes()
+            .enumerate()
+            .all(|(i, b)| {
+                if i == 0 {
+                    b.is_ascii_lowercase() || b == b'_'
+                } else {
+                    b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-')
+                }
+            });
+    if !valid {
+        return Err(HostctlError::validation(format!(
+            "Invalid {} '{}' (allowed: a-z 0-9 _ -, max 32 chars, must start with a-z or _)",
+            label, value
+        )));
+    }
+    Ok(())
 }
 
 /// Optional host-level backup overrides applied on top of engine manifests.
@@ -210,6 +391,7 @@ impl Default for HostConfig {
             max_upload_mb: default_max_upload_mb(),
             backup: None,
             ui: UiConfig::default(),
+            setup: SetupConfig::default(),
         }
     }
 }
@@ -299,6 +481,7 @@ impl HostConfig {
             }
         }
         self.ui.validate()?;
+        self.setup.validate()?;
 
         Ok(())
     }
@@ -407,11 +590,13 @@ pub fn load_host_config(root: &Path) -> Result<HostConfig> {
 pub fn save_host_config(root: &Path, config: &HostConfig) -> Result<()> {
     config.validate()?;
 
-    let content = serde_json::to_vec_pretty(config).map_err(|e| {
+    let mut content = serde_json::to_vec_pretty(config).map_err(|e| {
         HostctlError::validation(format!("Failed to serialize host.json: {}", e))
     })?;
+    content.push(b'\n');
 
-    write_atomic(&host_config_path(root), &content)
+    // host.json can contain deployment/CI setup secrets (SPEC-09.R12).
+    write_secret(&host_config_path(root), &content)
 }
 
 /// Ensure host config exists, creating default if needed.
@@ -505,6 +690,55 @@ mod tests {
         assert!(ui.validate().is_err());
         ui.session_ttl_secs = 604_801;
         assert!(ui.validate().is_err());
+    }
+
+    #[test]
+    fn test_setup_defaults_validate_and_schema_parity() {
+        let setup = SetupConfig::default();
+        setup.validate().unwrap();
+        assert_eq!(setup.ssh_user, "deploy");
+        assert_eq!(setup.hostctl_user, "deploy");
+        assert_eq!(setup.hostctl_root, "/opt/host");
+        assert_eq!(setup.version, "latest");
+        assert_eq!(setup.rust_log, "hostctl=info");
+
+        let mut config = HostConfig::default();
+        config.setup.panel_url = "https://panel.example.com".to_string();
+        config.setup.ssh_host = "203.0.113.10".to_string();
+        config.validate().unwrap();
+
+        config.setup.panel_url = "ftp://bad".to_string();
+        assert!(config.validate().is_err());
+        config.setup.panel_url = String::new();
+
+        config.setup.deploy_token = "not-a-token".to_string();
+        assert!(config.validate().is_err());
+        config.setup.deploy_token = "hctl_abcdefghijklmnopqrstuvwx_secret".to_string();
+        config.validate().unwrap();
+
+        config.setup.ssh_key = "not a key".to_string();
+        assert!(config.validate().is_err());
+        config.setup.ssh_key = "-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n-----END OPENSSH PRIVATE KEY-----".to_string();
+        config.validate().unwrap();
+
+        config.setup.hostctl_root = "relative/path".to_string();
+        assert!(config.validate().is_err());
+        config.setup.hostctl_root = "/opt/../etc".to_string();
+        assert!(config.validate().is_err());
+        config.setup.hostctl_root = "/opt/host".to_string();
+
+        config.setup.ssh_user = "Bad User".to_string();
+        assert!(config.validate().is_err());
+        config.setup.ssh_user = "deploy".to_string();
+        config.validate().unwrap();
+    }
+
+    #[test]
+    fn test_old_host_json_without_setup_loads_via_defaults() {
+        let json = r#"{"schemaVersion":1,"acmeEmail":"a@b.co"}"#;
+        let config: HostConfig = serde_json::from_str(json).unwrap();
+        assert_eq!(config.setup, SetupConfig::default());
+        config.validate().unwrap();
     }
 
     #[test]

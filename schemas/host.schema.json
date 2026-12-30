@@ -46,6 +46,66 @@
         "externalHook": { "type": ["string", "null"] }
       }
     },
+    "setup": {
+      "type": "object",
+      "description": "Deployment/CI and VPS bootstrap environment variables (managed from Settings)",
+      "additionalProperties": false,
+      "properties": {
+        "panelUrl": {
+          "type": "string",
+          "maxLength": 512,
+          "pattern": "^(https?://[^\\s]+)?$",
+          "default": ""
+        },
+        "deployToken": {
+          "type": "string",
+          "maxLength": 512,
+          "pattern": "^(hctl_[A-Za-z0-9]+_[A-Za-z0-9_-]+)?$",
+          "default": ""
+        },
+        "sshHost": {
+          "type": "string",
+          "maxLength": 255,
+          "pattern": "^[^\\s]*$",
+          "default": ""
+        },
+        "sshUser": {
+          "type": "string",
+          "maxLength": 32,
+          "pattern": "^([a-z_][a-z0-9_-]{0,31})?$",
+          "default": "deploy"
+        },
+        "sshKey": {
+          "type": "string",
+          "maxLength": 16384,
+          "default": ""
+        },
+        "hostctlUser": {
+          "type": "string",
+          "maxLength": 32,
+          "pattern": "^([a-z_][a-z0-9_-]{0,31})?$",
+          "default": "deploy"
+        },
+        "hostctlRoot": {
+          "type": "string",
+          "maxLength": 255,
+          "pattern": "^/[A-Za-z0-9._/-]*$",
+          "default": "/opt/host"
+        },
+        "version": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[A-Za-z0-9._+-]*$",
+          "default": "latest"
+        },
+        "rustLog": {
+          "type": "string",
+          "maxLength": 256,
+          "pattern": "^[^\\r\\n]*$",
+          "default": "hostctl=info"
+        }
+      }
+    },
     "ui": {
       "type": "object",
       "additionalProperties": false,
