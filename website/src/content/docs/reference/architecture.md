@@ -182,7 +182,11 @@ builder/runtime: Docker, Podman, Buildah, nerdctl, or Kaniko.
   `HOSTCTL_ADMIN_USER`, `HOSTCTL_ADMIN_PASSWORD`, and `RUST_LOG`.
 - **Scope**: the image carries hostctl (CLI + Web UI + embedded assets) only; host-coupled
   operations still rely on the host's `systemd --user`, rootless OCI runtime, Caddy container, and
-  `ufw`.
+  `ufw`. Because no runtime CLI or host Caddy container is visible inside the container,
+  `system sync` writes the registry and stages `routes.caddy`, then reports
+  `Failed to run podman exec for caddy validate: No such file or directory (os error 2)`; `doctor`
+  similarly reports the missing host tools. This applies from Windows Podman/Docker Desktop too and
+  is expected for a container-only environment.
 - **Reference API**: `Dockerfile.api` builds the example Turborepo Node service with
   `pnpm deploy --prod` and works with the same OCI builders.
 
