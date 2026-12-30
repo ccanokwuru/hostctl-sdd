@@ -54,9 +54,22 @@ the entrypoint script handling first-boot initialization and the Web UI proxy.
 - **Permission denied writing `/opt/host`**: the image runs as UID/GID `10001`. Use a named volume
   (`-v hostctl-data:/opt/host`), a bind mount owned by `10001:10001`, or Podman's `:U` suffix
   (`--volume ./host:/opt/host:U`).
+- **System sync reports `Failed to run podman exec for caddy validate: No such file or directory (os error 2)`**:
+  expected when running in a container. `system sync` updates `@runtime/registry.json` and stages
+  `routes.caddy` in the mounted `/opt/host` volume, then validates/reloads Caddy with
+  `<runtime> exec hostctl-caddy caddy ...`. The image contains only `hostctl` — no `podman`
+  binary, runtime socket, or `hostctl-caddy` container — so that spawn fails and the UI keeps the
+  staged registry/routes while showing the red Caddy-reload banner. This also applies when running
+  from Windows Podman or Docker Desktop: the container cannot see the Podman machine's host
+  systemd/runtime or Caddy container. Run `system sync` with the native Linux binary for real
+  Caddy updates.
 - **`hostctl doctor` fails inside the container**: expected for checks that inspect the host
-  (`systemctl --user`, lingering, `sysctl`, `ufw`, swap, rootless runtime). Run `doctor` with the
-  native binary on the Linux host; the container packages the CLI and Web UI, not the host stack.
+  (`systemctl --user`, lingering, `sysctl`, `ufw`, journald, rootless runtime). The UI shows
+  `podman not found in PATH`, `systemctl not found`, and similar messages because the image ships
+  only hostctl; swap/disk checks reflect the container runtime's view (for example the Podman
+  machine), not your Windows host. The Web UI remains usable for local CLI/config/token work and
+  UI exploration. Run `doctor` with the native binary on the Linux host for real prerequisite
+  checks.
 - **Web UI warns that no admin exists**: set `HOSTCTL_ADMIN_USER` and `HOSTCTL_ADMIN_PASSWORD` on
   first run, open `/setup`, or run
   `docker exec <container> hostctl ui password --username admin --password-stdin`.

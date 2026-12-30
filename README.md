@@ -129,7 +129,7 @@ Open `http://127.0.0.1:9090` (or use first-run `/setup` if no admin env vars wer
 | `HOSTCTL_ADMIN_USER` / `HOSTCTL_ADMIN_PASSWORD` | — | Optional first-run admin bootstrap (remove the password afterwards) |
 | `RUST_LOG` | `hostctl=info` | Logging filter |
 
-The image packages hostctl only: host-level operations that need `systemd --user`, rootless Podman/Docker, Caddy, or `ufw` still require a Linux host with those prerequisites. `Dockerfile.api` remains the reference build recipe for the Turborepo API service and is likewise builder-agnostic.
+The image packages hostctl only: host-level operations that need `systemd --user`, rootless Podman/Docker, Caddy, or `ufw` still require a Linux host with those prerequisites. In particular, inside the container the Web UI's **System** page shows expected failures: `doctor` reports missing `podman`/`systemctl`/`loginctl`/`sysctl`/`ufw`/`journald`, and `system sync` stages the registry/routes but fails Caddy validation with `Failed to run podman exec for caddy validate: No such file or directory (os error 2)` because the container has no runtime CLI or `hostctl-caddy` container. This is also expected when booting the container from Windows Podman or Docker Desktop; use the native Linux binary for host operations. `Dockerfile.api` remains the reference build recipe for the Turborepo API service and is likewise builder-agnostic.
 
 ---
 

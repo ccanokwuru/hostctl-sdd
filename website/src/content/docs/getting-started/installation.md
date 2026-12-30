@@ -114,7 +114,11 @@ docker run --rm -v hostctl-data:/opt/host hostctl:local doctor --json
   `HOSTCTL_ACME_EMAIL` seeds the first-boot `hostctl system init --email` value.
 - The image packages hostctl only. Host checks and workload management that depend on
   `systemd --user`, rootless Podman/Docker, `hostctl-caddy`, or `ufw` still require a Linux host
-  with those prerequisites.
+  with those prerequisites. Inside the container, `doctor` checks fail with missing host tools,
+  and `system sync` stages the registry/routes but fails Caddy validation with
+  `Failed to run podman exec for caddy validate: No such file or directory (os error 2)` because
+  no runtime CLI or Caddy container is visible. This is expected — including on Windows Podman or
+  Docker Desktop — and is not a problem with the image.
 
 :::caution[Preview status]
 In the v0.1 preview, `scripts/install-vps.sh` is still being aligned with the current grouped CLI,

@@ -108,6 +108,12 @@ docker run --rm -v hostctl-data:/opt/host hostctl:local ui token list
   host-level actions such as `doctor`, Caddy reloads, and unit installation need the native host
   binary. The container is a portable way to run the CLI and Web UI against a mounted
   `HOSTCTL_ROOT`.
+- On the System page, expect `doctor` checks to fail (`podman not found in PATH`,
+  `systemctl not found`, etc.) and `Sync now` to stage the registry/routes but report
+  `Failed to run podman exec for caddy validate: No such file or directory (os error 2)`. This is
+  expected in the container, including from Windows Podman or Docker Desktop: the image has no
+  host runtime CLI, systemd access, or Caddy container. The UI is still usable for config/token
+  management and previewing the interface; use the native Linux binary for real host operations.
 
 ## Setting the admin password
 
