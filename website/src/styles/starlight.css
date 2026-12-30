@@ -1,0 +1,226 @@
+/* ==========================================================================
+   hostctl docs — Starlight brand theme
+   ========================================================================== */
+
+:root,
+:root[data-theme='dark'] {
+  --sl-color-accent-low: #0c2f25;
+  --sl-color-accent: #5ee6b0;
+  --sl-color-accent-high: #b8f7df;
+
+  --sl-color-white: #f2f6fb;
+  --sl-color-gray-1: #e3ebf5;
+  --sl-color-gray-2: #c2cedf;
+  --sl-color-gray-3: #93a3b9;
+  --sl-color-gray-4: #617089;
+  --sl-color-gray-5: #2a3850;
+  --sl-color-gray-6: #121c2e;
+  --sl-color-gray-7: #0a101c;
+  --sl-color-black: #070b14;
+
+  --sl-color-bg: #070b14;
+  --sl-color-bg-nav: rgba(7, 11, 20, 0.9);
+  --sl-color-bg-sidebar: #080d18;
+  --sl-color-bg-inline-code: rgba(255, 255, 255, 0.07);
+  --sl-color-bg-accent: #5ee6b0;
+  --sl-color-text: #d4deec;
+  --sl-color-text-accent: #5ee6b0;
+  --sl-color-text-invert: #052e21;
+  --sl-color-hairline-light: rgba(148, 179, 214, 0.16);
+  --sl-color-hairline: rgba(148, 179, 214, 0.11);
+  --sl-color-hairline-shade: rgba(5, 8, 15, 0.7);
+  --sl-color-backdrop-overlay: rgba(5, 8, 15, 0.72);
+
+  --sl-color-blue-low: rgba(99, 197, 255, 0.14);
+  --sl-color-blue: #63c5ff;
+  --sl-color-blue-high: #c2eaff;
+  --sl-color-orange-low: rgba(255, 180, 84, 0.14);
+  --sl-color-orange: #ffb454;
+  --sl-color-orange-high: #ffe0b8;
+  --sl-color-red-low: rgba(255, 122, 122, 0.14);
+  --sl-color-red: #ff7a7a;
+  --sl-color-red-high: #ffd0d0;
+  --sl-color-green-low: rgba(94, 230, 176, 0.14);
+  --sl-color-green: #5ee6b0;
+  --sl-color-green-high: #c6f8e5;
+}
+
+:root {
+  --sl-font: 'Manrope Variable', 'Manrope', ui-sans-serif, system-ui, -apple-system,
+    'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+  --sl-font-mono: 'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, SFMono-Regular,
+    Menlo, Consolas, 'Liberation Mono', monospace;
+  --sl-content-width: 48rem;
+  --sl-sidebar-width: 18rem;
+  --sl-line-height: 1.72;
+  --sl-text-h1: 2.4rem;
+  --sl-text-h2: 1.7rem;
+  --sl-text-h3: 1.25rem;
+}
+
+body {
+  background:
+    radial-gradient(800px 400px at 85% -5%, rgba(94, 230, 176, 0.055), transparent 65%),
+    radial-gradient(700px 380px at 0% 5%, rgba(99, 197, 255, 0.045), transparent 60%),
+    var(--sl-color-bg);
+  -webkit-font-smoothing: antialiased;
+}
+
+site-search button[data-open-modal] {
+  border-radius: 999px;
+}
+
+/* Content typography */
+
+.sl-markdown-content {
+  color: #cdd8e7;
+}
+
+.sl-markdown-content h1,
+.sl-markdown-content h2,
+.sl-markdown-content h3,
+.sl-markdown-content h4 {
+  color: #f2f6fb;
+  letter-spacing: -0.025em;
+}
+
+.sl-markdown-content h2 {
+  margin-top: 2.6rem;
+  padding-top: 1.2rem;
+  border-top: 1px solid var(--sl-color-hairline);
+}
+
+.sl-markdown-content a:not(.sl-badge):not(.card):not(.starlight-aside a) {
+  color: #8ff3d0;
+  text-decoration-color: rgba(143, 243, 208, 0.38);
+  text-underline-offset: 3px;
+}
+
+.sl-markdown-content a:hover {
+  text-decoration-color: currentColor;
+}
+
+.sl-markdown-content code:not(pre code) {
+  border: 1px solid var(--sl-color-hairline);
+  border-radius: 5px;
+  padding: 0.12em 0.38em;
+  color: #cfe9ff;
+  font-size: 0.86em;
+}
+
+.sl-markdown-content pre,
+.expressive-code .frame pre {
+  border-radius: 12px;
+}
+
+.expressive-code {
+  --ec-brdRad: 12px;
+  --ec-codeFontSize: 0.84rem;
+  --ec-codeLineHt: 1.72;
+}
+
+/* Tables */
+
+.sl-markdown-content table {
+  border: 1px solid var(--sl-color-hairline);
+  border-radius: 12px;
+  overflow: hidden;
+  font-size: 0.9rem;
+}
+
+.sl-markdown-content th {
+  background: rgba(255, 255, 255, 0.035);
+  color: var(--sl-color-white);
+  font-family: var(--sl-font-mono);
+  font-size: 0.68rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.sl-markdown-content th,
+.sl-markdown-content td {
+  border-color: var(--sl-color-hairline);
+  padding: 0.65rem 0.85rem;
+}
+
+.sl-markdown-content tr:nth-child(even) td {
+  background: rgba(255, 255, 255, 0.018);
+}
+
+/* Asides */
+
+.starlight-aside {
+  border-radius: 0 12px 12px 0;
+  border-inline-start-width: 2px;
+}
+
+.starlight-aside--caution {
+  --sl-color-asides-text-accent: #ffd08a;
+  --sl-color-asides-border: #ffb454;
+  background: rgba(255, 180, 84, 0.08);
+}
+
+.starlight-aside--note {
+  --sl-color-asides-text-accent: #a9dcff;
+  --sl-color-asides-border: #63c5ff;
+  background: rgba(99, 197, 255, 0.075);
+}
+
+/* Sidebar + header */
+
+.sidebar-pane {
+  border-inline-end: 1px solid var(--sl-color-hairline);
+}
+
+.sidebar-content .large {
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+
+.sidebar-content a {
+  border-radius: 8px;
+}
+
+header.header {
+  border-bottom: 1px solid var(--sl-color-hairline);
+  backdrop-filter: blur(16px) saturate(140%);
+  -webkit-backdrop-filter: blur(16px) saturate(140%);
+}
+
+/* Hero / splash pages (currently unused, kept on-brand if enabled) */
+
+.hero {
+  background: transparent;
+}
+
+/* Pagination cards */
+
+.pagination-links a {
+  border-radius: 12px;
+  border-color: var(--sl-color-hairline);
+  background: rgba(255, 255, 255, 0.025);
+  transition: border-color 0.2s ease, background 0.2s ease;
+}
+
+.pagination-links a:hover {
+  border-color: rgba(94, 230, 176, 0.4);
+  background: rgba(94, 230, 176, 0.06);
+}
+
+/* Right sidebar TOC */
+
+starlight-toc a {
+  border-radius: 6px;
+}
+
+@media (max-width: 50rem) {
+  :root {
+    --sl-text-h1: 2rem;
+    --sl-text-h2: 1.45rem;
+  }
+
+  .sl-markdown-content table {
+    font-size: 0.82rem;
+  }
+}

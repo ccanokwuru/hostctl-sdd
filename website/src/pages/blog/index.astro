@@ -1,0 +1,82 @@
+---
+import BaseLayout from '../../layouts/BaseLayout.astro';
+import { SITE } from '../../consts';
+import { formatDate, getSortedPosts, postPath, readingTime } from '../../lib/blog';
+
+const posts = await getSortedPosts();
+
+const title = 'Blog — hostctl';
+const description =
+  'Engineering notes from hostctl: socket-activated control planes, bounded Caddy routing, and running a real stack on a 1 GB Linux VPS.';
+
+const jsonLd = {
+  '@context': 'https://schema.org',
+  '@type': 'Blog',
+  name: 'hostctl blog',
+  description,
+  url: new URL('/blog/', SITE.url).href,
+  inLanguage: 'en',
+  publisher: {
+    '@type': 'Organization',
+    name: 'hostctl contributors',
+    url: SITE.github,
+  },
+  blogPost: posts.map((post) => ({
+    '@type': 'BlogPosting',
+    headline: post.data.title,
+    description: post.data.description,
+    datePublished: post.data.pubDate.toISOString(),
+    url: new URL(postPath(post), SITE.url).href,
+  })),
+};
+---
+
+<BaseLayout title={title} description={description} jsonLd={jsonLd}>
+  <section class="page-hero">
+    <div class="container">
+      <p class="eyebrow">Notes from the 1 GB frontier</p>
+      <h1>Small servers, serious engineering.</h1>
+      <p>
+        How hostctl is built and why: control planes that sleep, routing that cannot be injected,
+        and a memory budget that actually adds up.
+      </p>
+    </div>
+  </section>
+
+  <section class="blog-section">
+    <div class="container">
+      {
+        posts.length === 0 ? (
+          <p class="empty-state">No posts yet. The first engineering notes are on their way.</p>
+        ) : (
+          <div class="post-grid">
+            {posts.map((post, index) => (
+              <article class="post-card">
+                <div class="post-card-meta">
+                  <span>{formatDate(post.data.pubDate)}</span>
+                  <span aria-hidden="true">·</span>
+                  <span>{readingTime(post.body)} min read</span>
+                  {index === 0 && <span class="tag tag-mint">Latest</span>}
+                </div>
+                <h2>
+                  <a href={postPath(post)}>{post.data.title}</a>
+                </h2>
+                <p>{post.data.description}</p>
+                <div class="post-card-footer">
+                  <span>{post.data.author}</span>
+                  <span class="read-more" aria-hidden="true">
+                    Read note →
+                  </span>
+                </div>
+              </article>
+            ))}
+          </div>
+        )
+      }
+
+      <p style="margin-top: 2rem; color: var(--muted); font-size: 0.88rem;">
+        Prefer a feed? Subscribe to the <a class="text-link" href="/rss.xml">RSS feed</a>.
+      </p>
+    </div>
+  </section>
+</BaseLayout>

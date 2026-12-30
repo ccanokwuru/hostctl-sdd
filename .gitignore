@@ -43,3 +43,12 @@ local.env
 .env
 .env.local
 !.env.example
+
+# Website (Astro) dependencies and build output
+website/node_modules/
+website/dist/
+website/.astro/
+website/.env
+website/.env.local
+website/.DS_Store
+website/*.log

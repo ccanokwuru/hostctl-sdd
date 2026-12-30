@@ -1,0 +1,62 @@
+---
+import Logo from './Logo.astro';
+import { SITE } from '../consts';
+
+const year = new Date().getFullYear();
+---
+
+<footer class="site-footer">
+  <div class="container footer-grid">
+    <div class="footer-brand">
+      <a class="brand" href="/" aria-label={`${SITE.name} home`}>
+        <Logo size={32} />
+        <span class="brand-name">hostctl</span>
+      </a>
+      <p>
+        A single-binary, manifest-driven platform for the 1 GB VPS you already have. Built in Rust
+        with Caddy, systemd, and rootless containers.
+      </p>
+      <p class="footer-status">
+        <span class="status-dot" aria-hidden="true"></span>
+        {SITE.version} · {SITE.license} licensed
+      </p>
+    </div>
+
+    <div class="footer-col">
+      <h2>Product</h2>
+      <ul>
+        <li><a href="/#features">Features</a></li>
+        <li><a href="/#how-it-works">How it works</a></li>
+        <li><a href="/#budget">1 GB memory budget</a></li>
+        <li><a href="/#faq">FAQ</a></li>
+      </ul>
+    </div>
+
+    <div class="footer-col">
+      <h2>Documentation</h2>
+      <ul>
+        <li><a href="/docs/">Docs home</a></li>
+        <li><a href="/docs/getting-started/quick-start/">Quick start</a></li>
+        <li><a href="/docs/guides/ci-cd/">CI/CD deploys</a></li>
+        <li><a href="/docs/reference/cli/">CLI reference</a></li>
+      </ul>
+    </div>
+
+    <div class="footer-col">
+      <h2>More</h2>
+      <ul>
+        <li><a href="/blog/">Blog</a></li>
+        <li><a href="/rss.xml">RSS feed</a></li>
+        <li>
+          <a href={SITE.github} rel="noopener noreferrer" target="_blank">GitHub ↗</a>
+        </li>
+        <li><a href="/sitemap-index.xml">Sitemap</a></li>
+      </ul>
+    </div>
+  </div>
+
+  <div class="container footer-bottom">
+    <p>© {year} hostctl contributors. Source available under the {SITE.license} license.</p>
+    <p class="footer-mono">1 vCPU · 1 GB RAM · 0 MB idle</p>
+  </div>
+</footer>
