@@ -10,8 +10,9 @@ use axum::Extension;
 use serde::Deserialize;
 
 use crate::core::config::{
-    load_host_config, AppConfig, AppType, HealthConfig, NetworkAttachment, ResourceLimits,
-    StaticAppManifest, WebServiceManifest, WwwRedirect, MANIFEST_SCHEMA_VERSION,
+    load_host_config, AppConfig, AppType, DatabaseConfig, DatabaseEngine, HealthConfig,
+    NetworkAttachment, ResourceLimits, StaticAppManifest, SubpathConfig, WebServiceManifest,
+    WwwRedirect, MANIFEST_SCHEMA_VERSION,
 };
 use crate::core::errors::{HostctlError, Result};
 use crate::core::fs::{ensure_dir_default, write_atomic};
@@ -20,7 +21,8 @@ use crate::deploy::{
     load_service_history, ServiceDeployResult, ServiceDeployTiming, ServiceDeployer,
     ServiceRollbackResult, StaticDeployer,
 };
-use crate::discovery::DiscoveryManager;
+use crate::discovery::{validate_conflicts, DiscoveryManager};
+use crate::networking::ports::load_ports;
 use crate::manifest::validate_name;
 use crate::runtime::{
     ContainerRuntimeCli, RealContainerRuntimeCli, RealSystemdUserCli, SystemdUserCli,
@@ -417,12 +419,31 @@ pub async fn app_new_get(
         error: None,
         kind: "static".to_string(),
         name: String::new(),
+        enabled: "true".to_string(),
         domains: String::new(),
+        env: String::new(),
         root: ".".to_string(),
         index: "index.html".to_string(),
+        www_redirect: "none".to_string(),
+        spa: false,
+        compression: true,
+        headers: String::new(),
+        subpaths: String::new(),
         image: String::new(),
         internal_port: 3000,
+        websocket: false,
+        networks: String::new(),
+        database_engine: String::new(),
+        database_name: String::new(),
         health_path: "/health".to_string(),
+        health_interval_secs: 30,
+        health_timeout_secs: 5,
+        health_startup_timeout_secs: 90,
+        memory: "192m".to_string(),
+        cpus: "0.5".to_string(),
+        publish_host_port: false,
+        publish_bind: "127.0.0.1".to_string(),
+        env_file: "deployment.env".to_string(),
     };
     render(&template)
 }
@@ -437,20 +458,225 @@ fn new_form_template(
             .cloned()
             .unwrap_or_else(|| default.to_string())
     };
+    let enabled = match get("enabled", "true").trim().to_ascii_lowercase().as_str() {
+        "false" | "0" | "off" | "no" => "false",
+        _ => "true",
+    }
+    .to_string();
+    let www_redirect = match get("www_redirect", "none").trim() {
+        "to-apex" => "to-apex",
+        "to-www" => "to-www",
+        _ => "none",
+    }
+    .to_string();
+    let database_engine = match get("database_engine", "").trim().to_ascii_lowercase().as_str() {
+        "postgres" | "postgresql" => "postgres",
+        "mariadb" | "mysql" => "mariadb",
+        _ => "",
+    }
+    .to_string();
+    let publish_bind = if get("publish_bind", "127.0.0.1").trim() == "0.0.0.0" {
+        "0.0.0.0"
+    } else {
+        "127.0.0.1"
+    }
+    .to_string();
     AppNewTemplate {
         layout: layout(session, "apps"),
         error: Some(error),
         kind: get("app_type", "static"),
         name: get("name", ""),
+        enabled,
         domains: get("domains", ""),
+        // Never echo submitted env values back into HTML.
+        env: String::new(),
         root: get("root", "."),
         index: get("index", "index.html"),
+        www_redirect,
+        spa: form_bool(form, "spa"),
+        compression: form_bool(form, "compression"),
+        headers: get("headers", ""),
+        subpaths: get("subpaths", ""),
         image: get("image", ""),
         internal_port: form
             .get("internal_port")
-            .and_then(|v| v.parse().ok())
+            .and_then(|v| v.trim().parse().ok())
             .unwrap_or(3000),
+        websocket: form_bool(form, "websocket"),
+        networks: get("networks", ""),
+        database_engine,
+        database_name: get("database_name", ""),
         health_path: get("health_path", "/health"),
+        health_interval_secs: form
+            .get("health_interval_secs")
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(30),
+        health_timeout_secs: form
+            .get("health_timeout_secs")
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(5),
+        health_startup_timeout_secs: form
+            .get("health_startup_timeout_secs")
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(90),
+        memory: get("memory", "192m"),
+        cpus: get("cpus", "0.5"),
+        publish_host_port: form_bool(form, "publish_host_port"),
+        publish_bind,
+        env_file: get("env_file", "deployment.env"),
+    }
+}
+
+fn split_list(raw: &str) -> Vec<String> {
+    raw.split(|c| c == ',' || c == '\n' || c == '\r')
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+        .collect()
+}
+
+fn parse_headers_field(raw: &str) -> Result<HashMap<String, String>> {
+    let mut headers = HashMap::new();
+    for (idx, line) in raw.lines().enumerate() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let Some((name, value)) = line.split_once(':') else {
+            return Err(HostctlError::validation(format!(
+                "Invalid header on line {}: expected 'Name: Value'",
+                idx + 1
+            )));
+        };
+        let name = name.trim();
+        let value = value.trim();
+        if name.is_empty() {
+            return Err(HostctlError::validation(format!(
+                "Invalid header on line {}: header name is empty",
+                idx + 1
+            )));
+        }
+        if headers.contains_key(name) {
+            return Err(HostctlError::validation(format!(
+                "Duplicate header name '{}'",
+                name
+            )));
+        }
+        headers.insert(name.to_string(), value.to_string());
+    }
+    Ok(headers)
+}
+
+fn parse_subpaths_field(raw: &str) -> Result<Vec<SubpathConfig>> {
+    let mut subpaths = Vec::new();
+    for (idx, line) in raw.lines().enumerate() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let Some((path, rest)) = line.split_once('=') else {
+            return Err(HostctlError::validation(format!(
+                "Invalid subpath on line {}: expected '/path=service[,stripPrefix][,websocket]'",
+                idx + 1
+            )));
+        };
+        let path = path.trim();
+        let mut parts = rest.split(',').map(|s| s.trim());
+        let service = parts.next().unwrap_or("").trim();
+        if path.is_empty() || service.is_empty() {
+            return Err(HostctlError::validation(format!(
+                "Invalid subpath on line {}: path and service are required",
+                idx + 1
+            )));
+        }
+        let mut strip_prefix = false;
+        let mut websocket = false;
+        for flag in parts.filter(|part| !part.is_empty()) {
+            match flag.to_ascii_lowercase().as_str() {
+                "stripprefix" | "strip-prefix" | "strip_prefix" | "strip" => {
+                    strip_prefix = true
+                }
+                "websocket" | "ws" => websocket = true,
+                other => {
+                    return Err(HostctlError::validation(format!(
+                        "Unknown subpath flag '{}' on line {} (expected stripPrefix or websocket)",
+                        other,
+                        idx + 1
+                    )));
+                }
+            }
+        }
+        subpaths.push(SubpathConfig {
+            path: path.to_string(),
+            service: service.to_string(),
+            strip_prefix,
+            websocket,
+        });
+    }
+    Ok(subpaths)
+}
+
+fn parse_networks_field(raw: &str) -> Vec<NetworkAttachment> {
+    let mut networks = Vec::new();
+    for line in raw.lines() {
+        for item in line.split(',') {
+            let item = item.trim();
+            if item.is_empty() {
+                continue;
+            }
+            let (name, alias) = match item.split_once('=') {
+                Some((name, alias)) => (name.trim(), {
+                    let alias = alias.trim();
+                    if alias.is_empty() {
+                        None
+                    } else {
+                        Some(alias.to_string())
+                    }
+                }),
+                None => (item, None),
+            };
+            if !name.is_empty() {
+                networks.push(NetworkAttachment {
+                    name: name.to_string(),
+                    alias,
+                });
+            }
+        }
+    }
+    networks
+}
+
+fn parse_database_config(
+    engine_raw: &str,
+    db_name_raw: &str,
+    app_name: &str,
+) -> Result<Option<DatabaseConfig>> {
+    let engine = match engine_raw.trim().to_ascii_lowercase().as_str() {
+        "" | "none" => return Ok(None),
+        "postgres" | "postgresql" => DatabaseEngine::Postgres,
+        "mariadb" | "mysql" => DatabaseEngine::MariaDB,
+        other => {
+            return Err(HostctlError::validation(format!(
+                "Unsupported database engine '{}' (expected postgres or mariadb)",
+                other
+            )));
+        }
+    };
+    let db_name = db_name_raw.trim();
+    let name = if db_name.is_empty() {
+        format!("{}_db", app_name.replace('-', "_"))
+    } else {
+        db_name.to_string()
+    };
+    Ok(Some(DatabaseConfig { engine, name }))
+}
+
+fn parse_u32_form(form: &HashMap<String, String>, key: &str, default: u32) -> Result<u32> {
+    match form.get(key).map(|v| v.trim()).filter(|v| !v.is_empty()) {
+        Some(raw) => raw
+            .parse::<u32>()
+            .map_err(|_| HostctlError::validation(format!("{} must be an unsigned integer", key))),
+        None => Ok(default),
     }
 }
 
@@ -476,7 +702,13 @@ pub async fn app_new_post(
             redirect_flash(&format!("/apps/{}", name), "App created")
         }
         Err(err) => {
-            audit_ui(state.root(), &session, "app.create", form.get("name").map(|s| s.as_str()).unwrap_or(""), "failure");
+            audit_ui(
+                state.root(),
+                &session,
+                "app.create",
+                form.get("name").map(|s| s.as_str()).unwrap_or(""),
+                "failure",
+            );
             drop(lock);
             render_status(
                 error_status(&err),
@@ -491,12 +723,27 @@ async fn create_app(state: &AppState, form: &HashMap<String, String>) -> Result<
     let name = form.get("name").map(|s| s.trim()).unwrap_or("");
     validate_name(name)?;
     let kind = form.get("app_type").map(|s| s.as_str()).unwrap_or("static");
-    let domains = split_csv(form.get("domains").map(|s| s.as_str()).unwrap_or(""));
+    let domains = split_list(form.get("domains").map(|s| s.as_str()).unwrap_or(""));
     let env_raw = form.get("env").map(|s| s.as_str()).unwrap_or("");
     let env_entries = parse_env(env_raw);
     for (key, value) in &env_entries {
         validate_env_entry(key, value)?;
     }
+    let enabled = match form
+        .get("enabled")
+        .map(|v| v.trim().to_ascii_lowercase())
+        .unwrap_or_else(|| "true".to_string())
+        .as_str()
+    {
+        "true" | "1" | "on" | "yes" => true,
+        "false" | "0" | "off" | "no" => false,
+        other => {
+            return Err(HostctlError::validation(format!(
+                "Invalid enabled value '{}' (expected true or false)",
+                other
+            )))
+        }
+    };
 
     if root.join("@statics").join(name).exists() || root.join("@web-services").join(name).exists() {
         return Err(HostctlError::already_exists(format!(
@@ -506,11 +753,7 @@ async fn create_app(state: &AppState, form: &HashMap<String, String>) -> Result<
     }
 
     let discovered = DiscoveryManager::scan(root)?;
-    let service_names: Vec<String> = discovered
-        .services
-        .iter()
-        .map(|s| s.base.name.clone())
-        .collect();
+    let ports = load_ports(root)?;
 
     if kind == "service" {
         let image = form
@@ -520,20 +763,31 @@ async fn create_app(state: &AppState, form: &HashMap<String, String>) -> Result<
             .ok_or_else(|| HostctlError::validation("image is required for a web service"))?;
         let internal_port: u16 = form
             .get("internal_port")
-            .and_then(|v| v.trim().parse().ok())
-            .filter(|p| *p > 0)
-            .ok_or_else(|| HostctlError::validation("internal_port must be 1..=65535"))?;
-        let networks: Vec<NetworkAttachment> = if domains.is_empty() {
-            vec![NetworkAttachment {
-                name: "internal".to_string(),
+            .map(|v| v.trim())
+            .filter(|v| !v.is_empty())
+            .ok_or_else(|| HostctlError::validation("internal_port is required"))?
+            .parse()
+            .map_err(|_| HostctlError::validation("internal_port must be 1..=65535"))?;
+        if internal_port == 0 {
+            return Err(HostctlError::validation("internal_port must be 1..=65535"));
+        }
+        let mut networks = parse_networks_field(form.get("networks").map(|s| s.as_str()).unwrap_or(""));
+        if networks.is_empty() {
+            networks = vec![NetworkAttachment {
+                name: if domains.is_empty() {
+                    "internal".to_string()
+                } else {
+                    "public-web".to_string()
+                },
                 alias: None,
-            }]
-        } else {
-            vec![NetworkAttachment {
-                name: "public-web".to_string(),
-                alias: None,
-            }]
-        };
+            }];
+        }
+        let headers = parse_headers_field(form.get("headers").map(|s| s.as_str()).unwrap_or(""))?;
+        let database = parse_database_config(
+            form.get("database_engine").map(|s| s.as_str()).unwrap_or(""),
+            form.get("database_name").map(|s| s.as_str()).unwrap_or(""),
+            name,
+        )?;
         let health_path = form
             .get("health_path")
             .map(|s| s.trim().to_string())
@@ -543,39 +797,65 @@ async fn create_app(state: &AppState, form: &HashMap<String, String>) -> Result<
         } else {
             Some(HealthConfig {
                 path: health_path,
-                interval_secs: 30,
-                timeout_secs: 5,
-                startup_timeout_secs: 90,
+                interval_secs: parse_u32_form(form, "health_interval_secs", 30)?,
+                timeout_secs: parse_u32_form(form, "health_timeout_secs", 5)?,
+                startup_timeout_secs: parse_u32_form(form, "health_startup_timeout_secs", 90)?,
             })
         };
+        let memory = form
+            .get("memory")
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("192m")
+            .to_string();
+        let cpus_raw = form
+            .get("cpus")
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("0.5");
+        let cpus: f32 = cpus_raw
+            .parse()
+            .map_err(|_| HostctlError::validation("cpus must be a number"))?;
+        let publish_bind = form
+            .get("publish_bind")
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("127.0.0.1")
+            .to_string();
+        let env_file = form
+            .get("env_file")
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("deployment.env")
+            .to_string();
         let manifest = WebServiceManifest {
             base: AppConfig {
                 schema_version: MANIFEST_SCHEMA_VERSION,
                 name: name.to_string(),
                 app_type: AppType::Service,
-                enabled: true,
+                enabled,
             },
             domains,
             image,
             internal_port,
             protocol: "http".to_string(),
-            websocket: false,
+            websocket: form_bool(form, "websocket"),
             compression: form_bool(form, "compression"),
-            headers: HashMap::new(),
+            headers,
             networks,
-            database: None,
+            database,
             health,
-            resources: Some(ResourceLimits::default()),
-            publish_host_port: false,
-            publish_bind: "127.0.0.1".to_string(),
-            env_file: "deployment.env".to_string(),
+            resources: Some(ResourceLimits { memory, cpus }),
+            publish_host_port: form_bool(form, "publish_host_port"),
+            publish_bind,
+            env_file,
         };
         let network_names: Vec<String> = discovered
             .networks
             .iter()
             .map(|n| n.name.clone())
             .collect();
-        let engines: Vec<crate::manifest::DatabaseEngine> = discovered
+        let engines: Vec<DatabaseEngine> = discovered
             .databases
             .iter()
             .filter(|d| d.base.enabled)
@@ -583,13 +863,19 @@ async fn create_app(state: &AppState, form: &HashMap<String, String>) -> Result<
             .collect();
         manifest.validate(&network_names, &engines)?;
 
+        // Validate candidate state (duplicate names/domains, mail ports, ...)
+        // before writing anything to disk.
+        let mut candidate = discovered;
+        candidate.services.push(manifest.clone());
+        validate_conflicts(&candidate, ports.as_ref())?;
+
         let dir = root.join("@web-services").join(name);
         ensure_dir_default(&dir)?;
         let mut json = serde_json::to_vec_pretty(&manifest).map_err(HostctlError::json_error)?;
         json.push(b'\n');
         write_atomic(&dir.join("app.json"), &json)?;
         if !env_entries.is_empty() {
-            write_env(&dir.join("deployment.env"), &render_env(&env_entries))?;
+            write_env(&dir.join(&manifest.env_file), &render_env(&env_entries))?;
         }
     } else if kind == "static" {
         let root_path = form
@@ -604,23 +890,38 @@ async fn create_app(state: &AppState, form: &HashMap<String, String>) -> Result<
             .filter(|s| !s.is_empty())
             .unwrap_or("index.html")
             .to_string();
+        let www_redirect = parse_www_redirect(
+            form.get("www_redirect").map(|s| s.as_str()).unwrap_or("none"),
+        )?;
+        let headers = parse_headers_field(form.get("headers").map(|s| s.as_str()).unwrap_or(""))?;
+        let subpaths = parse_subpaths_field(form.get("subpaths").map(|s| s.as_str()).unwrap_or(""))?;
         let manifest = StaticAppManifest {
             base: AppConfig {
                 schema_version: MANIFEST_SCHEMA_VERSION,
                 name: name.to_string(),
                 app_type: AppType::Static,
-                enabled: true,
+                enabled,
             },
             domains,
-            www_redirect: WwwRedirect::None,
+            www_redirect,
             root: root_path,
             index,
             spa: form_bool(form, "spa"),
-            compression: form.get("compression").map(|_| form_bool(form, "compression")).unwrap_or(true),
-            headers: HashMap::new(),
-            subpaths: Vec::new(),
+            compression: form_bool(form, "compression"),
+            headers,
+            subpaths,
         };
+        let service_names: Vec<String> = discovered
+            .services
+            .iter()
+            .map(|s| s.base.name.clone())
+            .collect();
         manifest.validate(&service_names)?;
+
+        let mut candidate = discovered;
+        candidate.statics.push(manifest.clone());
+        validate_conflicts(&candidate, ports.as_ref())?;
+
         let dir = root.join("@statics").join(name);
         ensure_dir_default(&dir)?;
         let mut json = serde_json::to_vec_pretty(&manifest).map_err(HostctlError::json_error)?;

@@ -19,6 +19,10 @@ down after an idle timeout.
   routes and registry state; it does not reload Caddy. Run `hostctl system sync` to apply routes.
 - The CLI's `--dry-run` flag is ignored by `ui password`, `ui enable-public`, `ui disable-public`,
   `ui token create`, and `ui token revoke`.
+- The Web UI can generate validated manifests for apps, networks, mail servers, and extension
+  services, and can run host initialization and reconciliation. CLI command groups that are still
+  preview stubs (`apps remove|status|start|stop|restart|logs`, `networks *`, `ports *`, `infra *`,
+  and YAML outputs) are not exposed as fake UI actions; see the System page for the exact list.
 
 ## Running the UI
 
@@ -121,13 +125,40 @@ user exists, `/setup` redirects to `/login`.
 | Page | What it does |
 | :--- | :--- |
 | **Dashboard** (`/`) | Host CPU/RAM/swap/disk/container metrics, health cards for services, databases, mail, and Caddy, plus network and extension summaries. Metrics refresh every 5 seconds via `GET /partials/metrics` (HTMX). |
-| **Apps** (`/apps`) | Lists discovered static apps, web services, and mail servers. `/apps/new` creates a static or service manifest. `/apps/<name>` shows details, lets you edit the manifest, deploy (static upload or service tag), roll back, start/stop/restart the unit, edit env vars, and stream logs over SSE at `/apps/<name>/logs/stream`. |
-| **Routes** (`/routes`) | Shows compiled routes, whether the compiled output matches the active file, a validation/reload action, and the result of `POST /routes/reload`. |
-| **Networks** (`/networks`) | Lists networks with members and default badges. Creates and deletes networks as described in [Networks](/docs/guides/networks/). |
-| **Databases** (`/databases`) | Installs engines, starts/stops/restarts engine units, triggers backups, provisions/drops/restores app databases with typed confirmations, and lists backups. See [Databases and backups](/docs/guides/databases/). |
-| **Settings** (`/settings`) | Host configuration form, public exposure controls, setup-panel fields, release/upload limits, and deploy token management. |
+| **Apps** (`/apps`) | Lists discovered static apps, web services, and mail servers. `/apps/new` generates a full static or service `app.json` manifest (plus optional `deployment.env`) from schema-aligned fields. `/apps/<name>` shows details, lets you edit manifest fields, deploy (static upload or service tag), roll back, start/stop/restart the unit, edit env vars, and stream logs over SSE at `/apps/<name>/logs/stream`. |
+| **Routes** (`/routes`) | Shows compiled routes, whether the compiled output matches the active file, `Validate only` (`POST /routes/validate`, staging validation without touching active routes), and `Validate & Reload` (`POST /routes/reload`). |
+| **Networks** (`/networks`) | Lists networks with members and default badges, and generates/removes network manifests as described in [Networks](/docs/guides/networks/). |
+| **Databases** (`/databases`) | Installs engines, starts/stops/restarts engine units, triggers backups, provisions/drops/restores app databases with typed confirmations, shows masked connection info with explicit reveal, and lists backups. See [Databases and backups](/docs/guides/databases/). |
+| **System** (`/system`) | Runs shared `doctor` prerequisite checks, initializes the host tree (same routine as `hostctl init`, with typed `init` confirmation when forcing re-initialization), and runs full reconciliation (`sync`). |
+| **Mail** (`/mail`) | Lists mail server manifests and installs/updates a UwUMail server using the same manifest building, conflict checks, and orchestration as `hostctl mail install`. Supports dry-run and requires typed `install` confirmation for real installs. |
+| **Extensions** (`/extensions`) | Lists discovered `@extensions/*/extension.json` templates and materializes a new web service from one, equivalent to `hostctl ext apply`, with dry-run support. |
+| **Settings** (`/settings`) | Host configuration form, public exposure controls, setup-panel fields, release/upload limits, deploy token management, and admin password change (current password + confirmation, Argon2id). |
 
 Each form includes the session CSRF token. Redirects after form posts carry a flash message.
+
+## Generating manifests in the UI
+
+`GET /apps/new` / `POST /apps` is the structured manifest generator for static apps and web services:
+
+- **Static apps** (`@statics/<name>/app.json`): `enabled`, `domains`, `root`, `index`,
+  `wwwRedirect` (`none`, `to-apex`, `to-www`), `spa`, `compression`, custom `headers`, and `subpaths`
+  referencing existing services (`stripPrefix` / `websocket` flags).
+- **Web services** (`@web-services/<name>/app.json`): `enabled`, `domains`, `image`,
+  `internalPort`, `websocket`, `compression`, `headers`, `networks` (`name` or `name=alias`),
+  optional per-app `database` (`postgres` or `mariadb` with default `<name>_db`), `health` path and
+  interval/timeout/startup timeout, `resources` memory/CPUs, `publishHostPort`/`publishBind`, and
+  `envFile`.
+- **Environment**: optional `KEY=value` lines are written to the configured env file (default
+  `deployment.env`) with mode `0600`. Submitted values are never echoed back into HTML on error.
+- **Safety**: field syntax, references, and cross-manifest conflicts (duplicate names/domains or
+  invalid subpath/network/database references) are validated before any directory or file is
+  written. Successful creation then runs a staging sync (`sync_root(root, false)`).
+
+Other manifest-generating UI flows reuse the same domain implementations as their CLI counterparts:
+networks (`/networks`), mail servers (`/mail/install`), extension services (`/extensions/apply`),
+database engines (`/databases/:engine/install`), and host initialization (`/system/init`).
+Database connection strings are masked by default; revealing one is an explicit request to
+`GET /databases/connection/<app>?reveal=1`, which returns `Cache-Control: no-store` and is audited.
 
 ## Environment variables and secrets
 
@@ -138,6 +169,16 @@ Each form includes the session CSRF token. Redirects after form posts carry a fl
   returns `{"key": ..., "value": ...}` JSON.
 - Leaving a field blank keeps the existing value; edits are validated and written atomically with
   mode `0600`.
+- Provisioned app database passwords are masked in the Databases page and in
+  `GET /databases/connection/<app>` by default; explicit reveal uses `?reveal=1`, is audited, and is
+  never cached (`Cache-Control: no-store`).
+
+## Admin password change
+
+The Settings page includes a password change form (`POST /settings/password`) that requires the
+current password, a new password, and confirmation. The new password must satisfy the same
+length/strength rules as `ui password`; the Argon2id hash is written atomically under the host lock
+(`0600`), and neither password is written to HTML, logs, or the audit record.
 
 ## Settings
 

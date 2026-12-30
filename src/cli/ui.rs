@@ -458,13 +458,26 @@ pub fn render_ui_units(root: &Path, config: &HostConfig) -> (String, String) {
 /// unit directory. On non-Unix hosts this is skipped unless
 /// `HOSTCTL_SYSTEMD_USER_DIR` is explicitly set.
 pub fn install_systemd_units(root: &Path, config: &HostConfig) -> Result<Vec<std::path::PathBuf>> {
-    let explicit = std::env::var("HOSTCTL_SYSTEMD_USER_DIR")
+    install_systemd_units_in(root, config, None)
+}
+
+/// Like [`install_systemd_units`], but allows callers (for example the Web UI
+/// with an injected test directory) to override the target unit directory.
+pub fn install_systemd_units_in(
+    root: &Path,
+    config: &HostConfig,
+    dir_override: Option<&Path>,
+) -> Result<Vec<std::path::PathBuf>> {
+    let explicit_env = std::env::var("HOSTCTL_SYSTEMD_USER_DIR")
         .map(|v| !v.is_empty())
         .unwrap_or(false);
-    if !cfg!(unix) && !explicit {
+    if dir_override.is_none() && !cfg!(unix) && !explicit_env {
         return Ok(Vec::new());
     }
-    let dir = crate::database::timer::systemd_user_dir();
+    let dir = match dir_override {
+        Some(dir) => dir.to_path_buf(),
+        None => crate::database::timer::systemd_user_dir(),
+    };
     let (socket, service) = render_ui_units(root, config);
     let socket_path = dir.join("hostctl-ui.socket");
     let service_path = dir.join("hostctl-ui.service");

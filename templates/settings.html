@@ -116,6 +116,28 @@
 </div>
 
 <div class="panel">
+  <h2>Change admin password</h2>
+  <p class="small muted">Rotates the Argon2id password hash for the signed-in account (minimum 8 characters). Stored atomically with mode <code>0600</code>; password values are never displayed or logged.</p>
+  <form method="post" action="/settings/password">
+    <input type="hidden" name="_csrf" value="{{ layout.csrf }}">
+    <div class="grid two">
+      <div class="stack">
+        <label>Current password
+          <input type="password" name="current_password" autocomplete="current-password" required>
+        </label>
+        <label>New password
+          <input type="password" name="new_password" autocomplete="new-password" minlength="8" required>
+        </label>
+        <label>Confirm new password
+          <input type="password" name="confirm_password" autocomplete="new-password" minlength="8" required>
+        </label>
+      </div>
+    </div>
+    <button type="submit" class="primary">Update password</button>
+  </form>
+</div>
+
+<div class="panel">
   <h2>CI/CD deploy tokens</h2>
   {% if let Some(token) = new_token %}
     <div class="alert ok">

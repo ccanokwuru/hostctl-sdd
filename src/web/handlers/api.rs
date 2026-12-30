@@ -16,7 +16,7 @@ use crate::security::session::{extract_session_cookie, verify_session, Session};
 use crate::security::tokens::verify_token;
 use crate::security::validate_csrf;
 use crate::web::assets::asset_urls;
-use crate::web::handlers::{audit_actor, audit_ui, error_status, html_escape};
+use crate::web::handlers::{audit_actor, audit_ui, error_status, html_escape, try_lock};
 use crate::web::metrics::collect_metrics;
 use crate::web::state::AppState;
 use crate::web::sync::sync_root;
@@ -169,8 +169,17 @@ pub async fn status(State(state): State<AppState>, headers: HeaderMap) -> Respon
 /// `POST /api/v1/sync` — session-authenticated full reconciliation.
 pub async fn sync(State(state): State<AppState>, axum::Extension(session): axum::Extension<Session>) -> Response {
     let _guard = state.begin_mutation();
+    let lock = match try_lock(&state, "sync host") {
+        Ok(lock) => lock,
+        Err(err) => {
+            audit_ui(state.root(), &session, "api.sync", "host", "failure");
+            return json_error(error_status(&err), &err.to_string());
+        }
+    };
     let root = state.root().to_path_buf();
-    match sync_root(&root, true).await {
+    let result = sync_root(&root, true).await;
+    drop(lock);
+    match result {
         Ok(summary) => {
             audit_ui(state.root(), &session, "api.sync", "host", "ok");
             Json(summary).into_response()

@@ -1,55 +1,125 @@
 {% extends "base.html" %}
 {% block title %}New app · hostctl{% endblock %}
 {% block content %}
-<h1>New app</h1>
+<h1>New app manifest</h1>
 {% if let Some(err) = error %}
   <div class="alert error">{{ err }}</div>
 {% endif %}
 <div class="panel">
+  <p class="small muted">Generates a validated <code>app.json</code> manifest under <code>@statics/&lt;name&gt;</code> or <code>@web-services/&lt;name&gt;</code>, an optional <code>0600</code> <code>deployment.env</code>, then runs a registry/routes staging sync. Syntax, references, and cross-manifest conflicts are checked before anything is written.</p>
   <form method="post" action="/apps">
     <input type="hidden" name="_csrf" value="{{ layout.csrf }}">
     <div class="grid two">
       <div class="stack">
+        <h3>General</h3>
         <label>Type
           <select name="app_type">
             <option value="static" {% if kind == "static" %}selected{% endif %}>Static app</option>
             <option value="service" {% if kind == "service" %}selected{% endif %}>Web service</option>
           </select>
         </label>
-        <label>Name
+        <label>Name (manifest directory name)
           <input type="text" name="name" value="{{ name }}" placeholder="my-app" required>
         </label>
-        <label>Domains (comma-separated; empty allowed for private services)
-          <input type="text" name="domains" value="{{ domains }}" placeholder="app.example.com">
+        <label>Enabled
+          <select name="enabled">
+            <option value="true" {% if enabled == "true" %}selected{% endif %}>enabled</option>
+            <option value="false" {% if enabled == "false" %}selected{% endif %}>disabled</option>
+          </select>
         </label>
-        <label>Deployment env (optional, stored mode 0600)
-          <textarea name="env" placeholder="KEY=value"></textarea>
+        <label>Domains (comma- or newline-separated; empty allowed for private services)
+          <textarea name="domains" placeholder="app.example.com">{{ domains }}</textarea>
         </label>
+        <label>Deployment env (optional, <code>KEY=value</code> lines, stored mode <code>0600</code>; never echoed back)
+          <textarea name="env" placeholder="APP_ENV=production"></textarea>
+        </label>
+        <label><input type="checkbox" name="compression" value="true" {% if compression %}checked{% endif %} style="width:auto; display:inline;"> Compression</label>
       </div>
       <div class="stack">
         <h3>Static options</h3>
-        <label>Root
+        <label>Root (relative path inside the deployed release)
           <input type="text" name="root" value="{{ root }}">
         </label>
-        <label>Index
+        <label>Index file
           <input type="text" name="index" value="{{ index }}">
         </label>
-        <label><input type="checkbox" name="spa" value="true" style="width:auto; display:inline;"> SPA fallback</label>
-        <label><input type="checkbox" name="compression" value="true" checked style="width:auto; display:inline;"> Compression</label>
-        <h3>Service options</h3>
-        <label>Container image
-          <input type="text" name="image" value="{{ image }}" placeholder="docker.io/library/nginx:alpine">
+        <label>WWW redirect
+          <select name="www_redirect">
+            <option value="none" {% if www_redirect == "none" %}selected{% endif %}>none</option>
+            <option value="to-apex" {% if www_redirect == "to-apex" %}selected{% endif %}>to-apex</option>
+            <option value="to-www" {% if www_redirect == "to-www" %}selected{% endif %}>to-www</option>
+          </select>
         </label>
-        <label>Internal port
-          <input type="number" name="internal_port" value="{{ internal_port }}" min="1" max="65535">
+        <label><input type="checkbox" name="spa" value="true" {% if spa %}checked{% endif %} style="width:auto; display:inline;"> SPA fallback</label>
+        <label>Custom headers (one <code>Name: Value</code> per line)
+          <textarea name="headers" placeholder="X-Frame-Options: DENY">{{ headers }}</textarea>
         </label>
-        <label>Health path
-          <input type="text" name="health_path" value="{{ health_path }}">
+        <label>Subpath routes to services (one <code>/path=service[,stripPrefix][,websocket]</code> per line)
+          <textarea name="subpaths" placeholder="/api=api,stripPrefix,websocket">{{ subpaths }}</textarea>
         </label>
       </div>
     </div>
+    <div class="stack">
+      <h3>Service options</h3>
+      <div class="grid two">
+        <div class="stack">
+          <label>Container image (required for web services)
+            <input type="text" name="image" value="{{ image }}" placeholder="docker.io/library/nginx:alpine">
+          </label>
+          <label>Internal port
+            <input type="number" name="internal_port" value="{{ internal_port }}" min="1" max="65535">
+          </label>
+          <label><input type="checkbox" name="websocket" value="true" {% if websocket %}checked{% endif %} style="width:auto; display:inline;"> WebSocket support</label>
+          <label>Networks (one <code>name</code> or <code>name=alias</code> per line; blank defaults to <code>public-web</code> with domains, otherwise <code>internal</code>)
+            <textarea name="networks" placeholder="public-web=api">{{ networks }}</textarea>
+          </label>
+          <label>Resource memory limit
+            <input type="text" name="memory" value="{{ memory }}" placeholder="192m">
+          </label>
+          <label>Resources CPUs
+            <input type="number" step="0.05" name="cpus" value="{{ cpus }}" min="0.05" max="4">
+          </label>
+        </div>
+        <div class="stack">
+          <label>Database engine (optional per-app database)
+            <select name="database_engine">
+              <option value="" {% if database_engine == "" %}selected{% endif %}>none</option>
+              <option value="postgres" {% if database_engine == "postgres" %}selected{% endif %}>postgres</option>
+              <option value="mariadb" {% if database_engine == "mariadb" %}selected{% endif %}>mariadb</option>
+            </select>
+          </label>
+          <label>Database name (defaults to <code>&lt;name&gt;_db</code> when an engine is selected)
+            <input type="text" name="database_name" value="{{ database_name }}" placeholder="api_db">
+          </label>
+          <label>Health check path (leave blank to disable health checks)
+            <input type="text" name="health_path" value="{{ health_path }}" placeholder="/health">
+          </label>
+          <div class="grid two">
+            <label>Health interval (secs)
+              <input type="number" name="health_interval_secs" value="{{ health_interval_secs }}" min="5" max="300">
+            </label>
+            <label>Health timeout (secs)
+              <input type="number" name="health_timeout_secs" value="{{ health_timeout_secs }}" min="1" max="60">
+            </label>
+          </div>
+          <label>Health startup timeout (secs)
+            <input type="number" name="health_startup_timeout_secs" value="{{ health_startup_timeout_secs }}" min="10" max="600">
+          </label>
+          <label><input type="checkbox" name="publish_host_port" value="true" {% if publish_host_port %}checked{% endif %} style="width:auto; display:inline;"> Publish host port (31000..=31999)</label>
+          <label>Publish bind address
+            <select name="publish_bind">
+              <option value="127.0.0.1" {% if publish_bind == "127.0.0.1" %}selected{% endif %}>127.0.0.1</option>
+              <option value="0.0.0.0" {% if publish_bind == "0.0.0.0" %}selected{% endif %}>0.0.0.0</option>
+            </select>
+          </label>
+          <label>Env file name (relative in the service directory)
+            <input type="text" name="env_file" value="{{ env_file }}">
+          </label>
+        </div>
+      </div>
+    </div>
     <div class="actions">
-      <button type="submit" class="primary">Create app</button>
+      <button type="submit" class="primary">Generate manifest</button>
       <a class="btn" href="/apps">Cancel</a>
     </div>
   </form>

@@ -9,6 +9,8 @@ use tokio::sync::watch;
 
 use crate::core::config::{load_host_config, HostConfig};
 use crate::core::errors::Result;
+use crate::mail::MailRuntime;
+use crate::routing::{CaddyCli, RealCaddyCli};
 use crate::runtime::{ContainerRuntimeCli, SystemdUserCli};
 use crate::security::session::load_or_create_session_key;
 use crate::security::LoginRateLimiter;
@@ -34,6 +36,10 @@ pub struct Inner {
     pub service_runtime_override: Option<Box<dyn ContainerRuntimeCli>>,
     pub service_systemd_override: Option<Box<dyn SystemdUserCli>>,
     pub systemd_user_dir_override: Option<PathBuf>,
+    /// Optional injected mail runtime (used by tests / local harnesses).
+    pub mail_runtime_override: Option<Box<dyn MailRuntime>>,
+    /// Optional injected Caddy CLI adapter (used by tests / local harnesses).
+    pub caddy_cli_override: Option<Arc<dyn CaddyCli>>,
 }
 
 /// Current Unix time in milliseconds.
@@ -63,6 +69,8 @@ impl AppState {
                 service_runtime_override: None,
                 service_systemd_override: None,
                 systemd_user_dir_override: None,
+                mail_runtime_override: None,
+                caddy_cli_override: None,
             }),
         })
     }
@@ -82,6 +90,39 @@ impl AppState {
             inner.systemd_user_dir_override = Some(systemd_user_dir);
         }
         self
+    }
+
+    /// Inject a mock mail runtime. Intended for tests/local harnesses.
+    pub fn with_mail_runtime(mut self, runtime: Box<dyn MailRuntime>) -> Self {
+        if let Some(inner) = Arc::get_mut(&mut self.inner) {
+            inner.mail_runtime_override = Some(runtime);
+        }
+        self
+    }
+
+    /// Inject a mock Caddy CLI adapter. Intended for tests/local harnesses.
+    pub fn with_caddy_cli(mut self, caddy: Arc<dyn CaddyCli>) -> Self {
+        if let Some(inner) = Arc::get_mut(&mut self.inner) {
+            inner.caddy_cli_override = Some(caddy);
+        }
+        self
+    }
+
+    /// Override the systemd user unit target directory (tests).
+    pub fn with_systemd_user_dir(mut self, dir: PathBuf) -> Self {
+        if let Some(inner) = Arc::get_mut(&mut self.inner) {
+            inner.systemd_user_dir_override = Some(dir);
+        }
+        self
+    }
+
+    /// Resolve the Caddy CLI adapter for route validation/reload.
+    pub fn caddy_cli(&self) -> Result<Arc<dyn CaddyCli>> {
+        if let Some(caddy) = &self.inner.caddy_cli_override {
+            return Ok(caddy.clone());
+        }
+        let config = self.load_config()?;
+        Ok(Arc::new(RealCaddyCli::new(&config.runtime.resolve())))
     }
 
     pub fn root(&self) -> &std::path::Path {

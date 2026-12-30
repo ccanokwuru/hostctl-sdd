@@ -169,8 +169,8 @@ query message; HTMX endpoints may return HTML fragments.
 | `GET` | `/` | Dashboard (metrics + health cards + registry summary) |
 | `GET` | `/partials/metrics` | HTMX fragment refreshed every 5 seconds |
 | `POST` | `/logout` | Clear session cookie |
-| `GET`, `POST` | `/apps` | List apps (GET); create a static or service manifest from the new-app form (POST) |
-| `GET` | `/apps/new` | New app form |
+| `GET`, `POST` | `/apps` | List apps (GET); generate and validate a static or service `app.json` manifest from the new-app form (POST) |
+| `GET` | `/apps/new` | New app manifest generator form |
 | `GET`, `PUT` | `/apps/:name` | App detail (GET); update manifest fields (PUT, HTMX fragment or full page) |
 | `POST` | `/apps/:name/deploy` | Static multipart upload (`file`, `tag`, `_csrf`) or service deploy form (`tag`, `_csrf`) |
 | `POST` | `/apps/:name/rollback` | Roll back to form field `release` (or default previous) |
@@ -178,6 +178,7 @@ query message; HTMX endpoints may return HTML fragments.
 | `GET`, `PUT` | `/apps/:name/env` | Masked `.env` editor (GET; `?reveal=<key>` returns `{"key":"…","value":"…"}` JSON); save updates (PUT) |
 | `GET` | `/apps/:name/logs/stream` | SSE stream of `journalctl --user -u hostctl-svc-<name> -n 100 -f`; keeps the idle watchdog paused while open |
 | `GET` | `/routes` | Compiled vs active routes view and validation status |
+| `POST` | `/routes/validate` | Compile and run `caddy validate` against the staging file only; never swaps active routes or reloads Caddy |
 | `POST` | `/routes/reload` | Compile, validate, swap, and reload Caddy routes |
 | `GET`, `POST` | `/networks` | List networks (GET); create network (POST fields `name`, `driver`, `internal`, `_csrf`) |
 | `DELETE` | `/networks/:name` | Remove unused network; returns HTML fragment (`404` unknown, `409` in use, `200` `Network removed`) |
@@ -188,10 +189,37 @@ query message; HTMX endpoints may return HTML fragments.
 | `POST` | `/databases/create` | Provision app database (`engine`, `app`, optional `write_env`) |
 | `POST` | `/databases/drop` | Drop app database; typed confirmation must match app name |
 | `POST` | `/databases/restore` | Restore backup; typed confirmation must match engine name; file must be inside the engine backup dir |
+| `GET` | `/databases/connection/:app` | JSON connection info; masked by default, `?reveal=1` returns plaintext on explicit reveal; always `Cache-Control: no-store` |
 | `GET`, `POST` | `/settings` | Settings page (GET); save host config and public exposure (POST) |
 | `POST` | `/settings/setup` | Save setup-panel snippet fields |
+| `POST` | `/settings/password` | Change signed-in admin password (`current_password`, `new_password`, `confirm_password`); audited without password material |
 | `POST` | `/settings/tokens` | Create deploy token (`label`, `apps`); plaintext returned in page once |
 | `POST` | `/settings/tokens/:id/revoke` | Revoke deploy token |
+| `GET` | `/system` | Shared `doctor` prerequisite checks, initialization status, and sync controls |
+| `POST` | `/system/sync` | Full reconciliation (`sync_root(root, true)`) with exclusive lock; reports counts and Caddy outcome |
+| `POST` | `/system/init` | Initialize host tree/config/networks/UI units like `hostctl init`; `force=true` requires `confirm=init`; returns `409` when already initialized |
+| `GET` | `/mail` | List mail server manifests and show the install/update form |
+| `POST` | `/mail/install` | Install/update a UwUMail server (`name`, `hostname`, `domains`, optional `image`, `tls_mode`, `managesieve`, `trusted_proxies`, `dry_run`, and `confirm=install` for non-dry-run) |
+| `GET` | `/extensions` | List discovered extension templates and apply form |
+| `POST` | `/extensions/apply` | Materialize a new web service from an extension (`extension`, `name`, `domains`, optional `image`, `dry_run`) using `apply_extension` and conflict validation |
+
+### New app manifest generation (`POST /apps`)
+
+Form fields for `POST /apps`:
+
+- Common: `_csrf`, `app_type` (`static` or `service`), `name`, `enabled` (`true`/`false`), `domains`
+  (comma/newline separated), optional `env` (`KEY=value` lines written to a `0600` env file; never
+  echoed back).
+- Static fields: `root`, `index`, `www_redirect`, `spa`, `compression`, `headers` (`Name: Value`
+  lines), `subpaths` (`/path=service[,stripPrefix][,websocket]` lines).
+- Service fields: `image`, `internal_port`, `websocket`, `compression`, `headers`, `networks`
+  (`name` or `name=alias` per line), optional `database_engine` (`postgres`/`mariadb`) and
+  `database_name`, `health_path` + `health_interval_secs`/`health_timeout_secs`/
+  `health_startup_timeout_secs`, `memory`, `cpus`, `publish_host_port`, `publish_bind`, `env_file`.
+
+Validation (syntax, network/database/subpath references, and cross-manifest conflicts) runs before
+any directory or file write. Success returns `303` to `/apps/<name>?flash=...`; failures keep the
+submitted form state (except secrets) and return the mapped error status (`400`, `409`, etc.).
 
 ### Public auth and asset routes
 

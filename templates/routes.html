@@ -21,12 +21,18 @@
         <span class="badge">{{ validation_status }}</span>
       {% endif %}
     </div>
-    <form method="post" action="/routes/reload">
-      <input type="hidden" name="_csrf" value="{{ layout.csrf }}">
-      <button type="submit" class="primary">Validate &amp; Reload</button>
-    </form>
+    <div class="row">
+      <form method="post" action="/routes/validate" class="inline">
+        <input type="hidden" name="_csrf" value="{{ layout.csrf }}">
+        <button type="submit">Validate only</button>
+      </form>
+      <form method="post" action="/routes/reload" class="inline">
+        <input type="hidden" name="_csrf" value="{{ layout.csrf }}">
+        <button type="submit" class="primary">Validate &amp; Reload</button>
+      </form>
+    </div>
   </div>
-  <p class="small muted" style="margin-top: 0.6rem;">Compiled routes are staged, validated with <code>caddy validate</code>, swapped atomically with a backup, then reloaded. Raw directives cannot be injected from manifests.</p>
+  <p class="small muted" style="margin-top: 0.6rem;"><strong>Validate only</strong> compiles routes and runs <code>caddy validate</code> against a staged file without touching active routes. <strong>Validate &amp; Reload</strong> also backs up, atomically swaps, and reloads Caddy. Raw directives cannot be injected from manifests.</p>
 </div>
 <div class="panel">
   <h2>Compiled <code>routes.caddy</code></h2>

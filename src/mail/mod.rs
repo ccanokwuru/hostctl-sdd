@@ -14,9 +14,10 @@ use crate::manifest::MailServerManifest;
 pub use crate::manifest::{MailEngine, MailServerManifest as MailManifest, MailTlsMode};
 pub use config::render_mail_config;
 pub use install::{
-    install_mail_server, list_mail_manifests, load_mail_manifest, mail_config_path,
-    mail_data_dir, mail_manifest_path, save_mail_manifest, MailDirs, MailInstallOptions,
-    MailInstallResult,
+    build_mail_manifest, install_mail_server, install_mail_server_with_dirs,
+    list_mail_manifests, load_mail_manifest, mail_config_path, mail_data_dir, mail_manifest_path,
+    save_mail_manifest, validate_mail_conflicts, MailDirs, MailInstallOptions, MailInstallResult,
+    MailManifestSpec,
 };
 pub use runtime::{MailRuntime, MockMailRuntime, RealMailRuntime};
 

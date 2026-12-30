@@ -38,6 +38,11 @@
                 <input type="hidden" name="action" value="stop">
                 <button type="submit">Stop</button>
               </form>
+              <form method="post" action="/databases/{{ engine.name }}/action" class="inline">
+                <input type="hidden" name="_csrf" value="{{ layout.csrf }}">
+                <input type="hidden" name="action" value="restart">
+                <button type="submit">Restart</button>
+              </form>
               <form method="post" action="/databases/{{ engine.name }}/backup" class="inline">
                 <input type="hidden" name="_csrf" value="{{ layout.csrf }}">
                 <button type="submit">Backup now</button>
@@ -77,6 +82,9 @@
         </select>
       </label>
     </div>
+    <label>Explicit database name (optional; defaults to &lt;app&gt;_db)
+      <input type="text" name="db_name" placeholder="api_db">
+    </label>
     <label><input type="checkbox" name="write_env" value="true" style="width:auto; display:inline;"> Write DATABASE_URL into @web-services/&lt;app&gt;/deployment.env (0600)</label>
     <button type="submit" class="primary">Create database</button>
   </form>
@@ -117,6 +125,34 @@
                 </form>
               </div>
             </div>
+          </td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  {% endif %}
+</div>
+
+<div class="panel">
+  <h2>Connection info</h2>
+  <p class="small muted">Passwords and URLs are masked in the page HTML. Reveal fetches them on demand from the authenticated JSON endpoint; nothing plaintext is embedded until you click Reveal.</p>
+  {% if databases.is_empty() %}
+    <p class="muted">Provision a database to see connection details.</p>
+  {% else %}
+    <table>
+      <thead><tr><th>App</th><th>Host</th><th>Port</th><th>Database</th><th>Username</th><th>Password</th><th>URL</th><th></th></tr></thead>
+      <tbody>
+      {% for db in databases %}
+        <tr>
+          <td><code>{{ db.app }}</code></td>
+          <td><code>{{ db.host }}</code></td>
+          <td>{{ db.port }}</td>
+          <td><code>{{ db.db_name }}</code></td>
+          <td><code>{{ db.username }}</code></td>
+          <td><code id="db-pass-{{ db.app }}">{{ db.password_masked }}</code></td>
+          <td><code id="db-url-{{ db.app }}" style="word-break: break-all;">{{ db.url_masked }}</code></td>
+          <td>
+            <button type="button" data-reveal-connection-url="/databases/connection/{{ db.app }}?reveal=1" data-password-target="db-pass-{{ db.app }}" data-url-target="db-url-{{ db.app }}">Reveal</button>
           </td>
         </tr>
       {% endfor %}

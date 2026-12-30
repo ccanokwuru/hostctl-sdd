@@ -1,0 +1,66 @@
+{% extends "base.html" %}
+{% block title %}Extensions · hostctl{% endblock %}
+{% block content %}
+<h1>Extensions</h1>
+{% if let Some(err) = error %}
+  <div class="alert error">{{ err }}</div>
+{% endif %}
+{% if let Some(msg) = flash %}
+  <div class="alert ok">{{ msg }}</div>
+{% endif %}
+
+<div class="panel">
+  <h2>Discovered extensions</h2>
+  {% if extensions.is_empty() %}
+    <p class="muted">No extensions found under <code>@extensions/*/extension.json</code>.</p>
+  {% else %}
+    <table>
+      <thead><tr><th>Name</th><th>Version</th><th>Enabled</th><th>Kind</th><th>Image</th><th>Port</th><th>Networks</th><th>Description</th></tr></thead>
+      <tbody>
+      {% for ext in extensions %}
+        <tr>
+          <td><code>{{ ext.name }}</code></td>
+          <td>{{ ext.version }}</td>
+          <td>{% if ext.enabled %}<span class="badge ok">enabled</span>{% else %}<span class="badge">disabled</span>{% endif %}</td>
+          <td>{{ ext.kind }}</td>
+          <td><code>{{ ext.image }}</code></td>
+          <td>{{ ext.internal_port }} ({{ ext.protocol }})</td>
+          <td>{{ ext.networks }}</td>
+          <td>{{ ext.description }}</td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  {% endif %}
+</div>
+
+<div class="panel">
+  <h2>Apply extension template</h2>
+  <p class="small muted">Equivalent to <code>hostctl ext apply</code>. Materializes <code>@web-services/&lt;name&gt;/app.json</code> plus an empty <code>0600</code> deployment env file after full cross-manifest validation. Non-dry-run also syncs the registry and staged routes.</p>
+  <form method="post" action="/extensions/apply">
+    <input type="hidden" name="_csrf" value="{{ layout.csrf }}">
+    <div class="grid two">
+      <label>Extension
+        <select name="extension" required>
+          <option value="">Select extension…</option>
+          {% for ext in extensions %}
+            <option value="{{ ext.name }}" {% if form_extension == ext.name %}selected{% endif %}>{{ ext.name }} ({{ ext.version }})</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label>New web service name (directory under <code>@web-services</code>)
+        <input type="text" name="name" value="{{ form_name }}" placeholder="notes" required>
+      </label>
+      <label>Public domains (comma- or newline-separated; omit for a private service)
+        <textarea name="domains" placeholder="notes.example.com">{{ form_domains }}</textarea>
+      </label>
+      <label>Image override (optional)
+        <input type="text" name="image" value="{{ form_image }}">
+      </label>
+    </div>
+    <label><input type="checkbox" name="dry_run" value="true" {% if form_dry_run %}checked{% endif %} style="width:auto; display:inline;"> Dry run (validate without writing any files)</label>
+    <button type="submit" class="primary">Apply extension</button>
+  </form>
+  <p class="small muted" style="margin-top: 0.6rem;">Next: deploy the new service from <a href="/apps">Apps</a> and reload routes after validation.</p>
+</div>
+{% endblock %}

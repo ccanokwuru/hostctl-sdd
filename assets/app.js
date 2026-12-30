@@ -50,6 +50,52 @@
     });
   }
 
+  // Reveal / hide masked database connection info on explicit click.
+  function bindConnectionReveals(root) {
+    (root || document)
+      .querySelectorAll("[data-reveal-connection-url]")
+      .forEach(function (button) {
+        if (button.dataset.boundConnectionReveal === "1") {
+          return;
+        }
+        var passEl = document.getElementById(button.dataset.passwordTarget);
+        var urlEl = document.getElementById(button.dataset.urlTarget);
+        if (!passEl || !urlEl) {
+          return;
+        }
+        button.dataset.boundConnectionReveal = "1";
+        var maskedPass = passEl.textContent;
+        var maskedUrl = urlEl.textContent;
+        button.addEventListener("click", function () {
+          if (button.dataset.revealed === "1") {
+            passEl.textContent = maskedPass;
+            urlEl.textContent = maskedUrl;
+            button.textContent = "Reveal";
+            button.dataset.revealed = "0";
+            return;
+          }
+          fetch(button.dataset.revealConnectionUrl, {
+            credentials: "same-origin"
+          })
+            .then(function (resp) {
+              if (!resp.ok) {
+                throw new Error("reveal failed");
+              }
+              return resp.json();
+            })
+            .then(function (data) {
+              passEl.textContent = data.password || "";
+              urlEl.textContent = data.url || "";
+              button.textContent = "Hide";
+              button.dataset.revealed = "1";
+            })
+            .catch(function () {
+              button.textContent = "Reveal failed";
+            });
+        });
+      });
+  }
+
   // SSE live logs (SPEC-08 /apps/:name/logs/stream).
   function bindLogs() {
     var panel = document.getElementById("log-panel");
@@ -84,6 +130,7 @@
 
   function init() {
     bindSecretReveals(document);
+    bindConnectionReveals(document);
     bindLogs();
   }
 
@@ -128,6 +175,7 @@
   }
   document.addEventListener("htmx:afterSwap", function () {
     bindSecretReveals(document);
+    bindConnectionReveals(document);
     bindLogs();
   });
 })();

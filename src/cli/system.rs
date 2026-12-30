@@ -102,6 +102,62 @@ fn render_base_caddyfile(config: &HostConfig) -> String {
     content
 }
 
+/// Result of initializing a hostctl root (shared by CLI `init` and Web UI).
+#[derive(Debug, Clone)]
+pub struct InitOutcome {
+    /// ACME email in the initialized (or preserved) host config.
+    pub acme_email: String,
+    /// Systemd user unit files written by initialization.
+    pub ui_units: Vec<std::path::PathBuf>,
+}
+
+/// Initialize hostctl directory structure, default networks, host config,
+/// base Caddyfile, and socket-activated Web UI units.
+///
+/// Shared by `hostctl init` and `POST /system/init`.
+pub fn initialize_root(root: &Path, email: Option<String>, force: bool) -> Result<InitOutcome> {
+    initialize_root_with_units_dir(root, email, force, None)
+}
+
+/// Like [`initialize_root`], but writes the Web UI systemd units to an
+/// optional explicit directory (used by the Web UI test harness).
+pub fn initialize_root_with_units_dir(
+    root: &Path,
+    email: Option<String>,
+    force: bool,
+    units_dir: Option<&Path>,
+) -> Result<InitOutcome> {
+    // Check if already initialized
+    let config_path = root.join("@config/host.json");
+    if config_path.exists() && !force {
+        return Err(HostctlError::already_exists(format!(
+            "Already initialized at {} (use --force to reinitialize)",
+            root.display()
+        )));
+    }
+
+    // Create directory structure
+    create_directory_structure(root)?;
+
+    // Create default networks
+    create_default_networks(root, force)?;
+
+    // Create default host.json first so the base Caddyfile reflects ACME
+    // staging configuration (SPEC-04.R1).
+    let config = ensure_host_config(root, email)?;
+
+    // Create base Caddyfile
+    create_base_caddyfile(root, &config, force)?;
+
+    // Install socket-activated Web UI systemd user units (SPEC-11).
+    let ui_units = crate::cli::ui::install_systemd_units_in(root, &config, units_dir)?;
+
+    Ok(InitOutcome {
+        acme_email: config.acme_email,
+        ui_units,
+    })
+}
+
 /// Initialize hostctl directory structure
 fn init_cmd(args: InitArgs, global: crate::cli::GlobalFlags) -> Result<()> {
     let root = crate::core::config::resolve_hostctl_root(global.root.as_deref())?;
@@ -110,44 +166,19 @@ fn init_cmd(args: InitArgs, global: crate::cli::GlobalFlags) -> Result<()> {
         println!("Initializing hostctl at {}", root.display());
     }
 
-    // Check if already initialized
-    let config_path = root.join("@config/host.json");
-    if config_path.exists() && !args.force {
-        return Err(HostctlError::already_exists(format!(
-            "Already initialized at {} (use --force to reinitialize)",
-            root.display()
-        )));
-    }
-
-    global::set_force(args.force);
-
-    // Create directory structure
-    create_directory_structure(&root)?;
-
-    // Create default networks
-    create_default_networks(&root)?;
-
-    // Create default host.json first so the base Caddyfile reflects ACME
-    // staging configuration (SPEC-04.R1).
-    let config = ensure_host_config(&root, args.email)?;
-
-    // Create base Caddyfile
-    create_base_caddyfile(&root, &config)?;
-
-    // Install socket-activated Web UI systemd user units (SPEC-11).
-    let ui_units = crate::cli::ui::install_systemd_units(&root, &config)?;
+    let outcome = initialize_root(&root, args.email, args.force)?;
 
     if !global.json {
         println!("✓ Created directory structure");
         println!("✓ Created default networks (public-web, database, internal)");
         println!("✓ Created base Caddyfile");
-        println!("✓ Created host.json (ACME email: {})", config.acme_email);
+        println!("✓ Created host.json (ACME email: {})", outcome.acme_email);
         println!();
         println!("Next steps:");
         println!("  1. Review and edit {}", root.join("@config/host.json").display());
         println!("  2. Run 'hostctl doctor' to verify VPS prerequisites");
         println!("  3. Add apps with 'hostctl apps scan' or create manifests manually");
-        for unit in &ui_units {
+        for unit in &outcome.ui_units {
             println!("     Installed systemd unit: {}", unit.display());
         }
     }
@@ -197,12 +228,12 @@ fn create_directory_structure(root: &Path) -> Result<()> {
 }
 
 /// Create default network manifests
-fn create_default_networks(root: &Path) -> Result<()> {
+fn create_default_networks(root: &Path, force: bool) -> Result<()> {
     let networks_dir = root.join("@networks");
 
     for network in default_networks() {
         let path = networks_dir.join(format!("{}.json", network.name));
-        if !path.exists() || global::should_force() {
+        if !path.exists() || force {
             let content = serde_json::to_vec_pretty(&network)?;
             write_atomic(&path, &content)?;
         }
@@ -212,10 +243,10 @@ fn create_default_networks(root: &Path) -> Result<()> {
 }
 
 /// Create base Caddyfile
-fn create_base_caddyfile(root: &Path, config: &HostConfig) -> Result<()> {
+fn create_base_caddyfile(root: &Path, config: &HostConfig, force: bool) -> Result<()> {
     let caddyfile_path = root.join("@config/Caddyfile");
 
-    if !caddyfile_path.exists() || global::should_force() {
+    if !caddyfile_path.exists() || force {
         let content = render_base_caddyfile(config);
         write_atomic(&caddyfile_path, content.as_bytes())?;
     }
@@ -223,25 +254,12 @@ fn create_base_caddyfile(root: &Path, config: &HostConfig) -> Result<()> {
     Ok(())
 }
 
-/// Module-level flag for force (used in init)
-mod global {
-    use std::sync::atomic::{AtomicBool, Ordering};
-    static FORCE: AtomicBool = AtomicBool::new(false);
-
-    pub fn set_force(force: bool) {
-        FORCE.store(force, Ordering::Relaxed);
-    }
-
-    pub fn should_force() -> bool {
-        FORCE.load(Ordering::Relaxed)
-    }
-}
-
-/// Run VPS prerequisite checks
-fn doctor_cmd(args: DoctorArgs, global: crate::cli::GlobalFlags) -> Result<()> {
+/// Run all VPS prerequisite checks without mutating anything.
+///
+/// Shared by `hostctl doctor` and `GET /system`.
+pub fn run_doctor_checks(root: &Path) -> Vec<CheckResult> {
     let mut checks = Vec::new();
-    let root = crate::core::config::resolve_hostctl_root(global.root.as_deref())?;
-    let config = crate::core::config::load_host_config(&root).unwrap_or_default();
+    let config = crate::core::config::load_host_config(root).unwrap_or_default();
     let runtime = config.runtime.resolve();
 
     // 1. Configured OCI runtime available and supported version
@@ -292,6 +310,14 @@ fn doctor_cmd(args: DoctorArgs, global: crate::cli::GlobalFlags) -> Result<()> {
         check_ufw_rules(),
     ));
 
+    checks
+}
+
+/// Run VPS prerequisite checks
+fn doctor_cmd(args: DoctorArgs, global: crate::cli::GlobalFlags) -> Result<()> {
+    let root = crate::core::config::resolve_hostctl_root(global.root.as_deref())?;
+    let checks = run_doctor_checks(&root);
+
     // Output results
     let all_passed = checks.iter().all(|c| c.passed);
 
@@ -334,11 +360,11 @@ fn doctor_cmd(args: DoctorArgs, global: crate::cli::GlobalFlags) -> Result<()> {
 }
 
 /// Check result structure
-#[derive(Debug, serde::Serialize)]
-struct CheckResult {
-    name: String,
-    passed: bool,
-    details: Option<String>,
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct CheckResult {
+    pub name: String,
+    pub passed: bool,
+    pub details: Option<String>,
 }
 
 impl CheckResult {
